@@ -3,6 +3,7 @@
  * Connection states follow docs/API_REFERENCE.md §5.2 — no states the backend cannot support.
  */
 import { toolpathFor } from '@/lib/gcode/toolpath';
+import { fitKey, NO_FIT, programFit, type FitInput, type ProgramFit } from '@/lib/machine/fit';
 import { AXIS_KEYS, checkFit, LIMIT_EPSILON_MM, type AxisKey, type AxisRange } from '@/lib/machine/travel';
 import type { MachineState } from './store';
 
@@ -727,53 +728,30 @@ export function keyboardJogView(s: MachineState, opts: { enabled: boolean; colla
   return { active: true, cancel, reason: jog.canJog ? null : jog.reason };
 }
 
-export interface ProgramFitView {
-  /** Set when the job must not start: not homed, or it does not fit. */
-  blocks: string | null;
-  /** 'off' = travel limits off or no program. */
-  status: 'off' | 'unknown' | 'fits' | 'overflow';
-  /** Sides the program exceeds, e.g. "X− by 12.5 mm". */
-  overflows: string[];
-  /** Parts of the program the check cannot cover (not blocking; the firmware's soft limits still apply). */
-  unchecked: string[];
-}
+export type ProgramFitView = ProgramFit;
 
-const NO_FIT: ProgramFitView = { blocks: null, status: 'off', overflows: [], unchecked: [] };
 let fitCache: { key: string; gcode: string; view: ProgramFitView } | null = null;
 
 /**
  * Does the loaded program fit inside the travel limits with the current work zero? Checked in
- * machine coordinates: the toolpath bounds (work) plus the work offset, against the envelope.
+ * machine coordinates: the toolpath bounds (work) plus the work offset, against the envelope
+ * (X/Y, and Z while the Z guard has a Z top). The rule itself is lib/machine/fit.ts, shared with
+ * the backend (Kinetiq MCP).
  */
 export function programFitView(s: MachineState): ProgramFitView {
-  const envelope = s.limits?.envelope;
-  const gcode = s.program?.gcode;
-  if (!envelope || !gcode) return NO_FIT;
-
-  const limited = AXIS_KEYS.filter((a) => envelope[a] !== null);
-  const notHomed = limited.filter((a) => !s.limits?.homed[a]);
-  if (notHomed.length) {
-    const names = notHomed.map((a) => a.toUpperCase()).join(' and ');
-    return { blocks: `Home the machine first: ${names} is not homed, so the job cannot be checked against the travel limits`, status: 'unknown', overflows: [], unchecked: [] };
-  }
-  const wco = workOffsetMm(s);
-  if (!wco) return { blocks: 'Waiting for the work position', status: 'unknown', overflows: [], unchecked: [] };
-
-  const wcs = s.controller.state?.parserstate?.modal?.wcs || 'G54';
-  const tp = toolpathFor(gcode);
-  // A program with relative moves from its start is checked from where the machine is now.
-  const start = tp.startBounds ? machinePositionMm(s) : null;
-  const key = `${wcs}|${limited.map((a) => wco[a].toFixed(3)).join(',')}|${start ? limited.map((a) => start[a].toFixed(3)).join(',') : ''}`;
-  if (fitCache && fitCache.gcode === gcode && fitCache.key === key) return fitCache.view;
-
-  const fit = checkFit({ ...tp, bounds: tp.fitBounds }, envelope, wco, wcs, start ?? undefined);
-  const view: ProgramFitView = {
-    blocks: fit.fits ? null : `Does not fit in the travel limits: ${fit.overflows.join(', ')}. Move the work zero or the job.`,
-    status: fit.fits ? 'fits' : 'overflow',
-    overflows: fit.overflows,
-    unchecked: fit.unchecked,
+  if (!s.limits?.envelope || !s.program?.gcode) return NO_FIT;
+  const input: FitInput = {
+    gcode: s.program.gcode,
+    limits: s.limits,
+    wco: workOffsetMm(s),
+    machinePos: machinePositionMm(s),
+    wcs: s.controller.state?.parserstate?.modal?.wcs || 'G54',
   };
-  fitCache = { key, gcode, view };
+  // Relative moves at the start are checked from the current position, which changes the key only then.
+  const key = fitKey({ ...input, machinePos: toolpathFor(s.program.gcode).startBounds ? input.machinePos : null });
+  if (fitCache && fitCache.gcode === s.program.gcode && fitCache.key === key) return fitCache.view;
+  const view = programFit(input);
+  fitCache = { key, gcode: s.program.gcode, view };
   return view;
 }
 

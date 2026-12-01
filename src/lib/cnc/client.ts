@@ -6,7 +6,7 @@
  * Policy (what is allowed when) lives in derive.ts, never here.
  */
 import { io, type Socket } from 'socket.io-client';
-import { DEFAULT_BAUDRATE, type ClientEvents, type OpenOptions, type ServerEvents } from './protocol';
+import { DEFAULT_BAUDRATE, type ClientEvents, type OpenOptions, type ServerEvents, type StockInput } from './protocol';
 import { consoleRead, consoleWrite } from './console-store';
 import { getState, resetMachineState, setState, subscribe, type ProgramLeveling } from './store';
 
@@ -363,6 +363,20 @@ export function sendTravelCommand(cmd: 'travel:measure' | 'travel:apply' | 'trav
     return;
   }
   if (cmd === 'travel:measure') socket.emit('command', port, cmd, axis!);
+  else socket.emit('command', port, cmd);
+}
+
+/** Kinetiq Z guard (TravelGuard): Z top, job floor and Z travel. The backend refuses with a console line when not Idle. */
+export function sendZCommand(cmd: 'z:setTop' | 'z:clearTop' | 'z:clearStock'): void;
+export function sendZCommand(cmd: 'z:setTravel', mm: number | null): void;
+export function sendZCommand(cmd: 'z:setStock', stock: StockInput): void;
+export function sendZCommand(cmd: 'z:setTop' | 'z:clearTop' | 'z:clearStock' | 'z:setTravel' | 'z:setStock', arg?: number | null | StockInput): void {
+  const { port, phase } = getState().connection;
+  if (!socket || !port || phase !== 'open') {
+    return;
+  }
+  if (cmd === 'z:setTravel') socket.emit('command', port, cmd, arg as number | null);
+  else if (cmd === 'z:setStock') socket.emit('command', port, cmd, arg as StockInput);
   else socket.emit('command', port, cmd);
 }
 

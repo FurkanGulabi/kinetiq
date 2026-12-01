@@ -163,6 +163,22 @@ export const createCommandTable = (controller: GrblController): CommandTable => 
   'travel:apply': () => controller.travel.applyMeasure(),
   'travel:dismiss': () => controller.travel.dismissMeasure(),
   'travel:backoff': () => controller.travel.backoff(),
+  // Kinetiq: Z guard (TravelGuard; Z has no switch, see src/lib/machine/travel.ts)
+  'z:setTop': () => {
+    controller.travel.setZTop();
+  },
+  'z:clearTop': () => {
+    controller.travel.clearZTop();
+  },
+  'z:setTravel': (mm) => {
+    controller.travel.setZTravel(mm);
+  },
+  'z:setStock': (stock) => {
+    controller.travel.setStock(stock);
+  },
+  'z:clearStock': () => {
+    controller.travel.clearStock();
+  },
   // Kinetiq: run a saved macro by id (src/server/macros.ts). Content never comes from the socket.
   'macro:run': (id, context) => {
     const say = (level: 'INFO' | 'WARN', text: string) => controller.emit('serialport:read', `[MSG:${level}: Kinetiq: ${text}]`);

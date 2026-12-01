@@ -17,12 +17,21 @@
  *             past the envelope, and reads the machine position after the far switch raises the
  *             hard-limit alarm. `travel:apply` saves it as the axis travel (config `kinetiq.travel`)
  *             and rebuilds the envelope. `travel:backoff` then moves the axis off the switch.
+ *   Z guard   Z has no switch: `z:setTop` takes the current machine Z as Z top (the person jogged
+ *             there), which gives Z a range (`homed.z`); `z:setStock` adds the job floor below the
+ *             probed work Z0; `z:setTravel` saves the Z travel (config `kinetiq.zTravel`, coarse
+ *             floor only). Z top and the job floor are lost like the homed state; the job floor
+ *             also when work Z0 changes. See src/lib/machine/travel.ts, "Z guard".
  *
  * `KINETIQ_TRAVEL_LIMITS=off` turns all of it off (other machines, the fake controller scenarios).
  */
 import {
   AXIS_KEYS,
   backoffJogLine,
+  coarseFloor,
+  stockSetup,
+  validZTravel,
+  Z_TOP_MARGIN_MM,
   homingAxes,
   limitJog,
   machineEnvelope,
@@ -36,8 +45,11 @@ import {
   type Homed,
   type LimitedAxis,
   type MachineLimits,
+  type StockInput,
+  type StockSetup,
   type TravelMeasure,
   type TravelMm,
+  type ZLimits,
 } from '../../lib/machine/travel';
 import config from '../config/ConfigStore';
 import logger from '../logger';
@@ -59,6 +71,18 @@ const enabled = !/^(off|0|false|no)$/i.test(process.env.KINETIQ_TRAVEL_LIMITS ??
 const TRAVEL_CONFIG_KEY = 'kinetiq.travel';
 /** A measuring jog that has not shown the Jog state this long after it was sent did not start. */
 const MEASURE_START_MS = 3000;
+/** Config key of the Z travel (mm): top stop to the collet nut on the table. */
+const Z_TRAVEL_CONFIG_KEY = 'kinetiq.zTravel';
+/** A work Z0 that moved by more than this clears the job floor (mm). */
+const WORK_Z0_TOLERANCE_MM = 0.01;
+
+function savedZTravel(): number | null {
+  const v = config.get<unknown>(Z_TRAVEL_CONFIG_KEY);
+  return validZTravel(v) ? v : null;
+}
+
+/** Result of a Z guard command: null when done, else why it was refused. */
+export type ZCommandResult = string | null;
 
 /** Saved travel values that pass validation. */
 function savedTravel(): Partial<TravelMm> {
@@ -73,6 +97,11 @@ export default class TravelGuard {
   private saved: Partial<TravelMm> = enabled ? savedTravel() : {};
   private travel: TravelMm = { ...TRAVEL_LIMIT_MM, ...this.saved };
   envelope: Envelope | null = enabled ? machineEnvelope(this.travel) : null;
+
+  // Z guard
+  private zTop: number | null = null;
+  private zTravel: number | null = enabled ? savedZTravel() : null;
+  private stock: StockSetup | null = null;
 
   private measure: TravelMeasure | null = null;
   private measureSentAt = 0;
@@ -101,7 +130,24 @@ export default class TravelGuard {
       measured: { x: this.saved.x !== undefined, y: this.saved.y !== undefined },
       measure: this.measure ? { ...this.measure } : null,
       backoff: this.backoffAxis,
+      z: this.zLimits(),
     };
+  }
+
+  zLimits(): ZLimits {
+    return {
+      top: this.zTop,
+      travel: this.zTravel,
+      coarseFloor: coarseFloor(this.zTop, this.zTravel),
+      stock: this.stock ? { ...this.stock } : null,
+    };
+  }
+
+  /** Rebuilds the envelope after the travel or the Z guard changed (limits on only). */
+  private rebuildEnvelope(): void {
+    if (!this.envelope) return;
+    this.envelope = machineEnvelope(this.travel, this.zLimits());
+    this.homed.z = this.zTop !== null;
   }
 
   private emitLimits(): void {
@@ -168,7 +214,7 @@ export default class TravelGuard {
     this.saved = { ...this.saved, [m.axis]: m.travelMm };
     config.set(TRAVEL_CONFIG_KEY, { ...this.saved });
     this.travel = { ...TRAVEL_LIMIT_MM, ...this.saved };
-    this.envelope = machineEnvelope(this.travel);
+    this.rebuildEnvelope();
     log.info(`Travel saved: ${m.axis} = ${m.travelMm} mm`);
     this.say('INFO', `${m.axis.toUpperCase()} travel set to ${m.travelMm} mm`);
     this.measure = null;
@@ -198,6 +244,108 @@ export default class TravelGuard {
     this.passLine = line;
     log.info(`Backing ${axis} off the far switch: ${line}`);
     this.controller.writeln(line);
+  }
+
+  /** Machine Z of work Z0 (the work offset), mm; NaN when unknown. */
+  private workZ0(): number {
+    const runner = this.controller.runner;
+    if (!runner) return NaN;
+    const scale = runner.settings.settings?.['$13'] === '1' ? 25.4 : 1;
+    const m = runner.getMachinePosition().z;
+    const w = runner.getWorkPosition().z;
+    if (m === undefined || m === '' || w === undefined || w === '') return NaN;
+    return (Number(m) - Number(w)) * scale;
+  }
+
+  private zIdleRefusal(): string | null {
+    if (!this.envelope) return 'Travel limits are off';
+    const runner = this.controller.runner;
+    if (!runner?.isIdle() || this.controller.workflow?.state !== WORKFLOW_STATE_IDLE) return 'The machine must be Idle with no job running';
+    return null;
+  }
+
+  private zDone(message: string): ZCommandResult {
+    log.info(message);
+    this.say('INFO', message);
+    this.emitLimits();
+    return null;
+  }
+
+  private zRefuse(what: string, why: string): ZCommandResult {
+    log.warn(`${what} refused: ${why}`);
+    this.say('WARN', `${what} refused. ${why}`);
+    return why;
+  }
+
+  /** `z:setTop`: the current machine Z becomes Z top. The person jogged Z to a safe high point. */
+  setZTop(): ZCommandResult {
+    const busy = this.zIdleRefusal();
+    if (busy) return this.zRefuse('Set Z top', busy);
+    const z = this.machineMm('z');
+    if (!Number.isFinite(z)) return this.zRefuse('Set Z top', 'The Z position is not known yet');
+    this.zTop = Number(z.toFixed(3));
+    // The job floor is in machine coordinates and stays valid unless it is no longer below the ceiling.
+    if (this.stock && this.stock.workZ0 >= this.zTop - Z_TOP_MARGIN_MM) this.stock = null;
+    this.rebuildEnvelope();
+    return this.zDone(`Z top set at machine Z ${this.zTop}: Z is limited to ${Z_TOP_MARGIN_MM} mm below it`);
+  }
+
+  /** `z:clearTop`: forget Z top (and the job floor with it). */
+  clearZTop(): ZCommandResult {
+    if (this.zTop === null) return null;
+    this.zTop = null;
+    this.stock = null;
+    this.rebuildEnvelope();
+    return this.zDone('Z top cleared: Z is not limited');
+  }
+
+  /** `z:setTravel`: save the Z travel (mm), or forget it with null. */
+  setZTravel(mm: unknown): ZCommandResult {
+    if (!this.envelope) return this.zRefuse('Z travel', 'Travel limits are off');
+    if (mm === null) {
+      this.zTravel = null;
+      config.unset(Z_TRAVEL_CONFIG_KEY);
+      return this.zDone('Z travel cleared');
+    }
+    if (!validZTravel(mm)) return this.zRefuse('Z travel', 'It must be a number from 10 to 500 mm');
+    this.zTravel = Number(mm.toFixed(1));
+    config.set(Z_TRAVEL_CONFIG_KEY, this.zTravel);
+    return this.zDone(`Z travel set to ${this.zTravel} mm`);
+  }
+
+  /** `z:setStock`: the job floor below the current work Z0 (probe the stock top first). */
+  setStock(input: unknown): ZCommandResult {
+    const busy = this.zIdleRefusal();
+    if (busy) return this.zRefuse('Job floor', busy);
+    const raw = (input && typeof input === 'object' ? input : {}) as Partial<StockInput>;
+    const setup = stockSetup(
+      { thickness: Number(raw.thickness), spoilboardAllowance: Number(raw.spoilboardAllowance), toolStickout: Number(raw.toolStickout) },
+      this.zLimits(),
+      this.workZ0(),
+    );
+    if (typeof setup === 'string') return this.zRefuse('Job floor', setup);
+    this.stock = setup;
+    this.rebuildEnvelope();
+    return this.zDone(`Job floor set: the bit may go ${setup.depth} mm below work Z0 (machine Z ${setup.floor})`);
+  }
+
+  /** `z:clearStock`: forget the job floor. */
+  clearStock(): ZCommandResult {
+    if (!this.stock) return null;
+    this.stock = null;
+    this.rebuildEnvelope();
+    return this.zDone('Job floor cleared');
+  }
+
+  /** Position lost (restart, alarm): Z top and the job floor go with it. */
+  private loseZ(why: string): void {
+    if (this.zTop === null && !this.stock) return;
+    this.zTop = null;
+    this.stock = null;
+    this.rebuildEnvelope();
+    log.warn(`Z top cleared: ${why}`);
+    this.say('WARN', `Z top and job floor cleared (${why}). Set Z top again before moving Z`);
+    this.emitLimits();
   }
 
   private setHomed(axes: readonly AxisKey[], value: boolean): void {
@@ -240,6 +388,17 @@ export default class TravelGuard {
   onStatus(activeState: string | undefined): void {
     if (!this.envelope || !activeState) {
       return;
+    }
+
+    if (this.stock) {
+      const workZ0 = this.workZ0();
+      if (Number.isFinite(workZ0) && Math.abs(workZ0 - this.stock.workZ0) > WORK_Z0_TOLERANCE_MM) {
+        this.stock = null;
+        this.rebuildEnvelope();
+        log.info('Job floor cleared: work Z0 changed');
+        this.say('INFO', 'job floor cleared because work Z0 changed. Set the stock again');
+        this.emitLimits();
+      }
     }
 
     const m = this.measure;
@@ -305,6 +464,7 @@ export default class TravelGuard {
       return;
     }
     this.homing = null;
+    this.loseZ(`ALARM:${code ?? '?'}`);
     this.setHomed(AXIS_KEYS, false);
   }
 
@@ -313,6 +473,7 @@ export default class TravelGuard {
     this.jogTarget = null;
     this.homing = null;
     if (Date.now() - this.lastSoftResetAt > SOFT_RESET_WINDOW_MS) {
+      this.loseZ('the controller restarted');
       this.setHomed(AXIS_KEYS, false);
     }
   }

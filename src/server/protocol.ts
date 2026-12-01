@@ -26,9 +26,9 @@
  *     rapid overrides, feeder:* and statusreport); they are no longer part of the protocol.
  *     Kinetiq's own `macro:run` (by id, macros stored by src/server/macros.ts) was added later.
  */
-import type { MachineLimits } from '../lib/machine/travel';
+import type { MachineLimits, StockInput } from '../lib/machine/travel';
 
-export type { MachineLimits };
+export type { MachineLimits, StockInput };
 
 // ---------------------------------------------------------------------------------------------
 // Shared building blocks
@@ -433,6 +433,16 @@ export interface ControllerCommands {
   'travel:dismiss': [];
   /** Kinetiq: move the measured axis a few mm off its far switch, toward home. */
   'travel:backoff': [];
+  /** Kinetiq Z guard: the current machine Z becomes Z top (Idle only). */
+  'z:setTop': [];
+  /** Kinetiq Z guard: forget Z top and the job floor. */
+  'z:clearTop': [];
+  /** Kinetiq Z guard: save the Z travel in mm (10–500), or null to forget it. */
+  'z:setTravel': [mm: number | null];
+  /** Kinetiq Z guard: set the job floor below the current work Z0 (Idle, Z top set). */
+  'z:setStock': [stock: StockInput];
+  /** Kinetiq Z guard: forget the job floor. */
+  'z:clearStock': [];
   /**
    * Kinetiq: run a saved macro (src/server/macros.ts) by id. The backend reads its content and
    * queues the lines on the Feeder exactly like `gcode` (feeder filter, TravelGuard). Refused, with
@@ -466,6 +476,11 @@ export const CONTROLLER_COMMANDS = [
   'travel:apply',
   'travel:dismiss',
   'travel:backoff',
+  'z:setTop',
+  'z:clearTop',
+  'z:setTravel',
+  'z:setStock',
+  'z:clearStock',
   'macro:run',
 ] as const satisfies readonly ControllerCommandName[];
 

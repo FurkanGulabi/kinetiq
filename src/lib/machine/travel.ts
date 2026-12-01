@@ -76,7 +76,10 @@ export interface AxisRange {
   max: number;
 }
 
-/** Allowed machine position per axis; null = not limited by Kinetiq (Z has no switch and no homing). */
+/**
+ * Allowed machine position per axis; null = not limited by Kinetiq. Z has no switch and is never
+ * homed: its range exists only while the Z guard has a Z top (see the Z guard section below).
+ */
 export type Envelope = Record<AxisKey, AxisRange | null>;
 
 export type Homed = Record<AxisKey, boolean>;
@@ -91,8 +94,13 @@ export interface MachineLimits {
   measure: TravelMeasure | null;
   /** Axis that can be backed off its far switch (after a measurement tripped it); null otherwise. */
   backoff: LimitedAxis | null;
-  /** Axes whose machine position is known: homed since the controller started, no position-losing alarm since. */
+  /**
+   * Axes whose machine position is known: X/Y homed since the controller started, no position-losing
+   * alarm since. `homed.z` is true while a Z top is set (Z is never homed, see ZLimits).
+   */
   homed: Homed;
+  /** The Z guard: Z top, Z travel and the job floor. */
+  z: ZLimits;
 }
 
 function axisRange(travel: number, homeEnd: 'min' | 'max'): AxisRange {
@@ -100,12 +108,12 @@ function axisRange(travel: number, homeEnd: 'min' | 'max'): AxisRange {
   return homeEnd === 'max' ? { min: -far, max: -HOME_CLEARANCE_MM } : { min: HOME_CLEARANCE_MM, max: far };
 }
 
-/** The envelope for a travel (default: the constants above). */
-export function machineEnvelope(travel: TravelMm = TRAVEL_LIMIT_MM): Envelope {
+/** The envelope for a travel (default: the constants above) and the Z guard state (default: no Z top). */
+export function machineEnvelope(travel: TravelMm = TRAVEL_LIMIT_MM, z: ZLimits | null = null): Envelope {
   return {
     x: axisRange(travel.x, HOME_END.x),
     y: axisRange(travel.y, HOME_END.y),
-    z: null,
+    z: z ? zRange(z) : null,
   };
 }
 
@@ -132,12 +140,136 @@ export function travelFromPosition(axis: LimitedAxis, machineMm: number): number
   return Math.floor(d * 10 + 1e-6) / 10;
 }
 
-/** Axes homed by a homing line: `$H` homes every limited axis, `$HX` / `$HXY` the named ones. null = not a homing line. */
+/**
+ * Axes homed by a homing line: `$H` homes every limited X/Y axis, `$HX` / `$HXY` the named ones.
+ * null = not a homing line. Z is never in the list: it has no switch, so a homing cycle does not
+ * give it a known position (its range comes from the Z guard instead).
+ */
 export function homingAxes(line: string, envelope: Envelope): AxisKey[] | null {
   const m = /^\$H([XYZABC]*)$/i.exec(line.trim());
   if (!m) return null;
   const named = m[1].toLowerCase();
-  return AXIS_KEYS.filter((a) => (named ? named.includes(a) : envelope[a] !== null));
+  return AXIS_KEYS.filter((a) => a !== 'z' && (named ? named.includes(a) : envelope[a] !== null));
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Z guard
+ *
+ * Z has no limit switch at either end and no homing: too high, the spindle mount hits the Z motor;
+ * too low, the ER11 collet nut hits the table (or the stock). Three values limit it:
+ *
+ *   Z top        the person jogs Z to a safe high point and presses "Set Z top": that machine Z is
+ *                the ceiling (minus Z_TOP_MARGIN_MM). Lost like the homed state (restart, alarm).
+ *   job floor    from work Z0 on the stock top (probed) and the stock: the bit tip may go below Z0 by
+ *                min(thickness + spoilboard allowance, tool stick-out − Z_STICKOUT_MARGIN_MM). The
+ *                first keeps the bit out of the table, the second keeps the nut above the stock.
+ *   Z travel     top stop to the collet nut on the table (saved once). Only a coarse floor: it is
+ *                right only if Z top was set at the real top, so it is used for nothing but capping
+ *                how far a probe searches.
+ *
+ * While a Z top is set, the envelope's Z range is [job floor, or Z top − Z_OPEN_DEPTH_MM when there
+ * is none, … Z top − Z_TOP_MARGIN_MM]. Claude (MCP) is held to stricter rules on top of that.
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Kept free below Z top (mm). */
+export const Z_TOP_MARGIN_MM = 2;
+/** The coarse floor is this far above where the collet nut touches the table (mm). */
+export const Z_COARSE_FLOOR_MARGIN_MM = 5;
+/** The collet nut stays at least this far above the stock top (mm). */
+export const Z_STICKOUT_MARGIN_MM = 3;
+/** Without a job floor the Z range reaches this far below Z top: open for the person (finite so it survives JSON). */
+export const Z_OPEN_DEPTH_MM = 1000;
+/** A Z travel outside this range is refused (mm). */
+export const Z_TRAVEL_RANGE_MM = { min: 10, max: 500 } as const;
+/** Limits of the stock values (mm). */
+export const STOCK_LIMITS = {
+  thickness: { min: 0.1, max: 200 },
+  spoilboardAllowance: { min: 0, max: 5 },
+  toolStickout: { min: 4, max: 150 },
+} as const;
+
+export interface StockInput {
+  /** Stock thickness (mm). */
+  thickness: number;
+  /** How far the bit may go into the spoilboard under the stock (mm). */
+  spoilboardAllowance: number;
+  /** Bit length out of the collet nut, nut face to tip (mm). */
+  toolStickout: number;
+}
+
+export interface StockSetup extends StockInput {
+  /** How far below work Z0 the tip may go (mm, positive). */
+  depth: number;
+  /** Machine Z of work Z0 when the stock was set (the work offset). A different work Z0 clears the stock. */
+  workZ0: number;
+  /** The job floor, machine Z (mm). */
+  floor: number;
+}
+
+export interface ZLimits {
+  /** Machine Z of Z top; null = not set (Z is not limited and its position is not trusted). */
+  top: number | null;
+  /** Saved Z travel (mm); null = not saved. */
+  travel: number | null;
+  /** Machine Z of the coarse floor (Z top − travel + margin); null without both. */
+  coarseFloor: number | null;
+  /** The job floor; null = not set. */
+  stock: StockSetup | null;
+}
+
+export const NO_Z_LIMITS: ZLimits = { top: null, travel: null, coarseFloor: null, stock: null };
+
+/** The Z range for the envelope, or null without a Z top. */
+export function zRange(z: ZLimits): AxisRange | null {
+  if (z.top === null) return null;
+  return { min: z.stock ? z.stock.floor : z.top - Z_OPEN_DEPTH_MM, max: z.top - Z_TOP_MARGIN_MM };
+}
+
+/** The coarse floor for a Z top and a Z travel, or null. */
+export function coarseFloor(top: number | null, travel: number | null): number | null {
+  return top === null || travel === null ? null : top - travel + Z_COARSE_FLOOR_MARGIN_MM;
+}
+
+export function validZTravel(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= Z_TRAVEL_RANGE_MM.min && v <= Z_TRAVEL_RANGE_MM.max;
+}
+
+/** How far below work Z0 the bit tip may go for this stock (mm). */
+export function stockDepth(s: StockInput): number {
+  return Math.min(s.thickness + s.spoilboardAllowance, s.toolStickout - Z_STICKOUT_MARGIN_MM);
+}
+
+/** Why the stock values cannot be used, or null. */
+export function stockInputError(s: Partial<Record<keyof StockInput, unknown>>): string | null {
+  for (const key of Object.keys(STOCK_LIMITS) as (keyof StockInput)[]) {
+    const v = s[key];
+    const lim = STOCK_LIMITS[key];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < lim.min || v > lim.max) {
+      return `${key} must be a number from ${lim.min} to ${lim.max} mm`;
+    }
+  }
+  return null;
+}
+
+/**
+ * The job floor for a stock, given the Z guard and the machine Z of work Z0. Returns the setup or
+ * why it cannot be set (no Z top, floor above the ceiling, floor below the coarse floor).
+ */
+export function stockSetup(input: StockInput, z: ZLimits, workZ0: number): StockSetup | string {
+  const err = stockInputError(input);
+  if (err) return err;
+  if (z.top === null) return 'Set Z top first';
+  if (!Number.isFinite(workZ0)) return 'The work position is not known yet';
+  const depth = stockDepth(input);
+  const floor = workZ0 - depth;
+  const ceiling = z.top - Z_TOP_MARGIN_MM;
+  if (workZ0 >= ceiling) {
+    return `Work Z0 (machine Z ${fmt(workZ0)}) is not below the Z ceiling (${fmt(ceiling)}): probe the stock top first`;
+  }
+  if (z.coarseFloor !== null && floor < z.coarseFloor) {
+    return `The job floor (machine Z ${fmt(floor)}) would be below the coarse floor from the Z travel (${fmt(z.coarseFloor)}): check the stock values, the Z travel and Z top`;
+  }
+  return { ...input, depth: Number(depth.toFixed(3)), workZ0: Number(workZ0.toFixed(3)), floor: Number(floor.toFixed(3)) };
 }
 
 /* ------------------------------------------------------------------------------------------------

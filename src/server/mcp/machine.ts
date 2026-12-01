@@ -110,6 +110,8 @@ export function statusSummary() {
     overrides: st?.ov?.length ? { feed: st.ov[0], rapid: st.ov[1], spindle: st.ov[2] } : null,
     pins: st?.pinState ?? null,
     homed: limits?.homed ?? null,
+    zTopSet: limits?.z ? limits.z.top !== null : null,
+    jobFloorSet: limits?.z ? limits.z.stock !== null : null,
     feederBusy: !!(observer.feeder && (observer.feeder.pending || observer.feeder.queue > 0)),
     feederHold: observer.feeder?.hold ? observer.feeder.holdReason ?? true : false,
     program: observer.program ? { name: observer.program.name, lines: sender?.total ?? null } : null,
@@ -123,13 +125,14 @@ export function geometrySummary() {
   const env = limits?.envelope ?? null;
   const travel = limits?.travel;
   const maxRate = { x: settingNumber('$110'), y: settingNumber('$111'), z: settingNumber('$112') };
+  const z = limits?.z ?? null;
   const lines: string[] = [];
   lines.push(
     `Home is the ${HOME_END.x === 'max' ? 'right' : 'left'}-${HOME_END.y === 'min' ? 'front (bottom, seen from above)' : 'back (top, seen from above)'} corner, which is machine X0 Y0.`,
     `From home, X runs ${HOME_END.x === 'max' ? 'NEGATIVE to the left' : 'positive to the right'} and Y runs ${HOME_END.y === 'min' ? 'POSITIVE toward the back (up, seen from above)' : 'negative toward the front'}.`,
     'Work coordinates have the same directions as machine coordinates; only the zero point moves (G54 offset).',
     'X and Y have limit switches at both ends (hard limits): hitting one raises ALARM:1 and loses the position, so stay inside the envelope.',
-    'Z has NO limit switch at either end and is never homed: too high, the spindle mount hits the Z motor; too low, the ER11 collet nut hits the table or the stock.',
+    'Z has NO limit switch at either end and is never homed: too high, the spindle mount hits the Z motor; too low, the ER11 collet nut hits the table or the stock. Kinetiq only lets Claude move Z inside the Z guard: Z top (set by the person) and the job floor (from probe_z + set_stock).',
   );
   if (!env) {
     lines.push('Travel limits are OFF (KINETIQ_TRAVEL_LIMITS=off): Kinetiq does not limit jogs, and Claude motion tools are refused.');
@@ -140,6 +143,17 @@ export function geometrySummary() {
     if (!limits?.measured.x || !limits?.measured.y) {
       lines.push('The default travel is a placeholder: measure the real travel (measure_travel) before relying on the work area size.');
     }
+    if (z?.top == null) {
+      lines.push('Z top is NOT set: Claude may not move Z. Ask the person to jog Z up to a safe high point (spindle mount clear of the Z motor) and press "Set Z top" in the Work area box.');
+    } else {
+      lines.push(`Z top is set at machine Z ${z.top} (ceiling ${env.z?.max} mm machine).`);
+    }
+    if (z?.stock) {
+      lines.push(`Job floor: the bit may go ${z.stock.depth} mm below work Z0 (machine Z ${z.stock.floor}); stock ${z.stock.thickness} mm, spoilboard allowance ${z.stock.spoilboardAllowance} mm, tool stick-out ${z.stock.toolStickout} mm.`);
+    } else {
+      lines.push('Job floor is NOT set: Claude may not move Z down and may not start a job (probe_z on the stock top, then set_stock).');
+    }
+    if (z?.travel != null) lines.push(`Z travel (top stop to the collet nut on the table) is ${z.travel} mm: it only caps how far probe_z searches.`);
   }
   return {
     description: lines.join('\n'),
@@ -149,6 +163,7 @@ export function geometrySummary() {
     homed: limits?.homed ?? null,
     travel: travel ?? null,
     travelMeasured: limits?.measured ?? null,
+    z,
     maxRateMmPerMin: maxRate,
     maxSpindleRpm: settingNumber('$30'),
     minSpindleRpm: settingNumber('$31'),

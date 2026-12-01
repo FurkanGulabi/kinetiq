@@ -83,6 +83,9 @@ export interface DrillGridResult {
   warnings: string[];
 }
 
+/** Largest radial step between the rings of a wide helical hole, as a fraction of the tool diameter. */
+const HELIX_STEPOVER = 0.4;
+
 const f = (v: number) => {
   const r = Number(v.toFixed(3));
   return (Object.is(r, -0) ? 0 : r).toString();
@@ -172,6 +175,19 @@ export function drillGrid(input: DrillGridInput): DrillGridResult {
   const r = (input.holeDiameter - input.toolDiameter) / 2;
   const radius = input.holeDiameter / 2;
   const keepout = input.keepout ?? [];
+  // Circles the tool centre follows in a helical hole, innermost first. One circle of radius r cuts
+  // a ring from r − toolR to r + toolR, so it clears the centre only while r ≤ toolR. Otherwise the
+  // inner ring sits at toolR / 2 and the rings step out by at most HELIX_STEPOVER of the tool.
+  const toolR = input.toolDiameter / 2;
+  const rings: number[] = [];
+  if (r <= toolR + 1e-9) {
+    rings.push(r);
+  } else {
+    const inner = toolR / 2;
+    const n = Math.ceil((r - inner) / (input.toolDiameter * HELIX_STEPOVER) - 1e-9);
+    for (let k = 0; k <= n; k++) rings.push(inner + ((r - inner) * k) / n);
+    warnings.push(`The hole is more than twice the tool: each hole is cleared with ${rings.length} rings per depth (slower than a single helix)`);
+  }
 
   // Hole centres row by row, starting at the origin corner (nearest row and column first);
   // serpentine reverses every other row.
@@ -228,12 +244,28 @@ export function drillGrid(input: DrillGridInput): DrillGridResult {
         prev = d;
       }
       out.push(`G0 Z${f(input.safeZ)}`);
-    } else {
+    } else if (rings.length === 1) {
+      // r ≤ tool radius: one circle clears the whole hole, centre included.
       // Start on the circle the tool centre follows, descend one peck per full turn, finish with a flat turn.
       const sx = c.x + r;
       out.push(`G0 X${f(sx)} Y${f(c.y)}`, `G0 Z${f(input.retractZ)}`, `G1 Z0 F${f(input.plungeFeed)}`);
       for (const d of pecks) out.push(`G2 X${f(sx)} Y${f(c.y)} I${f(-r)} J0 Z${f(-d)} F${f(input.feed)}`);
       out.push(`G2 X${f(sx)} Y${f(c.y)} I${f(-r)} J0 F${f(input.feed)}`, `G1 X${f(c.x)} Y${f(c.y)} F${f(input.feed)}`, `G0 Z${f(input.safeZ)}`);
+    } else {
+      // Hole wider than twice the tool: one circle would leave a solid core. At every depth, descend
+      // on the inner ring (it covers the centre), then step out ring by ring (step ≤ the stepover)
+      // to the outer one, and come back in over the cleared floor before the next level.
+      const r0 = rings[0];
+      const sx = c.x + r0;
+      out.push(`G0 X${f(sx)} Y${f(c.y)}`, `G0 Z${f(input.retractZ)}`, `G1 Z0 F${f(input.plungeFeed)}`);
+      for (const d of pecks) {
+        out.push(`G2 X${f(sx)} Y${f(c.y)} I${f(-r0)} J0 Z${f(-d)} F${f(input.feed)}`, `G2 X${f(sx)} Y${f(c.y)} I${f(-r0)} J0 F${f(input.feed)}`);
+        for (const rk of rings.slice(1)) {
+          out.push(`G1 X${f(c.x + rk)} Y${f(c.y)} F${f(input.feed)}`, `G2 X${f(c.x + rk)} Y${f(c.y)} I${f(-rk)} J0 F${f(input.feed)}`);
+        }
+        out.push(`G1 X${f(sx)} Y${f(c.y)} F${f(input.feed)}`);
+      }
+      out.push(`G1 X${f(c.x)} Y${f(c.y)} F${f(input.feed)}`, `G0 Z${f(input.safeZ)}`);
     }
   }
   out.push(`G0 Z${f(input.safeZ)}`, 'M5');

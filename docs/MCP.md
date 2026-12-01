@@ -113,7 +113,7 @@ Resources: `kinetiq://machine/status`, `kinetiq://machine/geometry`, `kinetiq://
 | `set_work_zero` | `G10 L20 P<n> X0 …` here; Z only with `confirm_bit_on_surface` |
 | `probe_z` | continuity tap, then the Probe Z line list (`src/lib/cnc/probeSteps.ts`, the same lines as the widget) |
 | `set_stock` | sets the job floor |
-| `spindle` | `M3 S…` (job floor set, bit ≥ 1 mm above the stock) or `M5` |
+| `spindle` | `M3 S…` (job floor set, bit ≥ 1 mm above the stock) or `M5` (refused while another Claude tool runs or lines are queued: use `feed_hold` / `reset` to stop at once) |
 | `start_job` | starts the loaded program after the same gate as the UI's Start plus the fit check, the Z guard and the content rules; needs `checklist_confirmed_by_user: true` |
 | `resume_job` | resumes a paused job (the UI's Resume rules) |
 | `measure_travel`, `apply_travel`, `dismiss_travel`, `backoff_travel` | the existing travel measurement ([TRAVEL_LIMITS.md](TRAVEL_LIMITS.md)) |

@@ -101,7 +101,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * Waits until the machine has been seen moving (or `settleMs` passed) and is Idle again. Rejects on
  * Alarm, a closed port or the timeout.
  */
-export async function waitIdle(timeoutMs: number, opts: { settleMs?: number; moving?: string[] } = {}): Promise<void> {
+export async function waitIdle(
+  timeoutMs: number,
+  opts: { settleMs?: number; moving?: string[]; alarmGraceMs?: number } = {},
+): Promise<void> {
   const moving = opts.moving ?? ['Run', 'Jog', 'Home', 'Hold'];
   const settle = opts.settleMs ?? 600;
   const start = Date.now();
@@ -110,7 +113,11 @@ export async function waitIdle(timeoutMs: number, opts: { settleMs?: number; mov
     if (!observer.controller?.isOpen()) throw new SequenceError('The connection to the controller was lost');
     const active = observer.state?.status?.activeState ?? '';
     if (moving.includes(active)) sawMotion = true;
-    if (active === 'Alarm') {
+    // Kinetiq: a command sent from Alarm (homing) leaves the status at Alarm until the controller
+    // reports the new state. That Alarm is the old one: tolerate it until motion is seen or the
+    // grace time has passed.
+    const oldAlarm = !sawMotion && Date.now() - start < (opts.alarmGraceMs ?? 0);
+    if (active === 'Alarm' && !oldAlarm) {
       const tail = observer.consoleTail(20).reverse().find((e) => /^ALARM:/.test(e.line));
       throw new SequenceError(`The machine went into Alarm${tail ? ` (${tail.line})` : ''}`, tail ? hintFor(tail.line) : null);
     }

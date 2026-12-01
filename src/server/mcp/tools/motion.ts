@@ -236,10 +236,12 @@ export function registerMotionTools(server: McpServer): void {
           throw new McpError('Z top is not set, so Z cannot be raised automatically. Ask the person to raise the bit clear of the stock and clamps, then call again with confirm_z_clear: true');
         }
         const line = axes === 'xy' ? '$H' : `$H${axes.toUpperCase()}`;
+        // Homing from Alarm: the status reads Alarm until the cycle starts, which is not a new alarm.
+        const fromAlarm = activeState() === 'Alarm';
         announce(`homing (${line})`);
         if (line === '$H') c.command('homing');
         else c.writeln(line);
-        await waitIdle(120000, { moving: ['Home'], settleMs: 3000 });
+        await waitIdle(120000, { moving: ['Home'], settleMs: 3000, alarmGraceMs: fromAlarm ? 3000 : 0 });
         return json({ homed: observer.limits?.homed ?? null, position: positions() });
       });
     }),
@@ -434,6 +436,12 @@ export function registerMotionTools(server: McpServer): void {
         }
         await sleep(500);
         if (pins().includes('P')) throw new McpError('The probe input is on again: keep the plate away from the bit until probing starts');
+        // The console is open during the tap wait (consoleView, MCP_BUSY_TAP): check again that no
+        // line is in flight, since sendStep takes the next `ok` as its own, and that Z did not move
+        // (the search depth was capped from the earlier position).
+        requireQuiet();
+        if (!isArmed()) throw new McpError('The arm switch was turned off');
+        if (!(Math.abs(machinePos().z - mz) <= 0.01)) throw new McpError('Z moved while waiting for the tap: call probe_z again');
         updateBusy('probing Z');
         const modal = observer.state?.parserstate?.modal;
         const steps = probeSteps(
@@ -506,9 +514,17 @@ export function registerMotionTools(server: McpServer): void {
         const c = requireController();
         if (c.workflow?.state !== 'idle') throw new McpError('A job is running: the program controls the spindle');
         if (activeState() === 'Alarm') throw new McpError('The machine is in Alarm, where lines are dropped; an alarm already stops the spindle (reset if in doubt)');
-        announce('spindle off (M5)');
-        await sendStep('M5', { timeoutMs: 15000, label: 'Spindle off' });
-        return json({ spindle: 'off' });
+        // sendStep takes the next `ok` as its own: M5 must not run beside another Claude sequence or
+        // queued lines. To stop at once meanwhile, use feed_hold or reset.
+        const running = busyLabel();
+        if (running) throw new McpError(`Claude is ${running}: wait for it to finish, or use feed_hold / reset to stop now`);
+        const feeder = c.feeder;
+        if (feeder && (feeder.size() > 0 || feeder.isPending())) throw new McpError('Earlier commands are still being sent: wait for them, or use feed_hold / reset to stop now');
+        return withBusy('switching the spindle off', async () => {
+          announce('spindle off (M5)');
+          await sendStep('M5', { timeoutMs: 15000, label: 'Spindle off' });
+          return json({ spindle: 'off' });
+        });
       }
       if (!a.rpm) throw new McpError('Give rpm, or off: true');
       motionGate();

@@ -6,7 +6,7 @@
  * Policy (what is allowed when) lives in derive.ts, never here.
  */
 import { io, type Socket } from 'socket.io-client';
-import { DEFAULT_BAUDRATE, type ClientEvents, type OpenOptions, type ServerEvents } from './protocol';
+import { DEFAULT_BAUDRATE, type ClientEvents, type OpenOptions, type ServerEvents, type StockInput } from './protocol';
 import { consoleRead, consoleWrite } from './console-store';
 import { getState, resetMachineState, setState, subscribe, type ProgramLeveling } from './store';
 
@@ -247,10 +247,11 @@ export async function startClient(): Promise<void> {
 
   on('workflow:state', (workflow) => setState((s) => ({ ...s, workflow })));
   on('machine:limits', (limits) => setState((s) => ({ ...s, limits })));
+  on('mcp:state', (mcp) => setState((s) => ({ ...s, mcp })));
   on('sender:status', (sender) => setState((s) => ({ ...s, sender })));
   on('feeder:status', (feeder) => setState((s) => ({ ...s, feeder })));
   on('gcode:load', (name, gcode, context) => {
-    const ctx = context as { kinetiqJobId?: unknown; kinetiqLeveling?: ProgramLeveling } | null;
+    const ctx = context as { kinetiqJobId?: unknown; kinetiqLeveling?: ProgramLeveling; kinetiqSource?: unknown } | null;
     const jobId = ctx?.kinetiqJobId;
     const lv = ctx?.kinetiqLeveling;
     const leveling =
@@ -259,7 +260,13 @@ export async function startClient(): Promise<void> {
         : null;
     setState((s) => ({
       ...s,
-      program: { name, gcode: typeof gcode === 'string' ? gcode : '', jobId: typeof jobId === 'string' ? jobId : null, leveling },
+      program: {
+        name,
+        gcode: typeof gcode === 'string' ? gcode : '',
+        jobId: typeof jobId === 'string' ? jobId : null,
+        leveling,
+        source: ctx?.kinetiqSource === 'mcp' ? 'mcp' : null,
+      },
     }));
   });
   on('gcode:unload', () => setState((s) => ({ ...s, program: null })));
@@ -364,6 +371,29 @@ export function sendTravelCommand(cmd: 'travel:measure' | 'travel:apply' | 'trav
   }
   if (cmd === 'travel:measure') socket.emit('command', port, cmd, axis!);
   else socket.emit('command', port, cmd);
+}
+
+/** Kinetiq Z guard (TravelGuard): Z top, job floor and Z travel. The backend refuses with a console line when not Idle. */
+export function sendZCommand(cmd: 'z:setTop' | 'z:clearTop' | 'z:clearStock'): void;
+export function sendZCommand(cmd: 'z:setTravel', mm: number | null): void;
+export function sendZCommand(cmd: 'z:setStock', stock: StockInput): void;
+export function sendZCommand(cmd: 'z:setTop' | 'z:clearTop' | 'z:clearStock' | 'z:setTravel' | 'z:setStock', arg?: number | null | StockInput): void {
+  const { port, phase } = getState().connection;
+  if (!socket || !port || phase !== 'open') {
+    return;
+  }
+  if (cmd === 'z:setTravel') socket.emit('command', port, cmd, arg as number | null);
+  else if (cmd === 'z:setStock') socket.emit('command', port, cmd, arg as StockInput);
+  else socket.emit('command', port, cmd);
+}
+
+/** Kinetiq MCP arm switch: whether Claude may move the machine (the backend refuses unless KINETIQ_MCP=motion). */
+export function setClaudeArmed(armed: boolean): void {
+  const { port, phase } = getState().connection;
+  if (!socket || !port || phase !== 'open') {
+    return;
+  }
+  socket.emit('command', port, 'mcp:arm', armed);
 }
 
 export function sendCommand(cmd: MachineCommand): void {

@@ -11,6 +11,7 @@ import type {
   GrblSettings,
   GrblState,
   MachineLimits,
+  McpState,
   SenderStatus,
   SerialPortInfo,
   WorkflowState,
@@ -45,6 +46,8 @@ export interface MachineState {
   };
   /** Kinetiq travel limits and homed axes (`machine:limits`); null until the backend has sent them. */
   limits: MachineLimits | null;
+  /** Kinetiq MCP (`mcp:state`): level, the arm switch and what Claude is doing; null until sent. */
+  mcp: McpState | null;
   workflow: WorkflowState;
   sender: SenderStatus | null;
   feeder: FeederStatus | null;
@@ -100,6 +103,8 @@ export interface LoadedProgram {
   jobId: string | null;
   /** Set when this program is a height-map leveled version (Kinetiq bed leveling). */
   leveling: ProgramLeveling | null;
+  /** Who loaded it: 'mcp' when Claude did (Kinetiq MCP `stage_job`), else null (this UI or another browser). */
+  source: 'mcp' | null;
 }
 
 export type StopSequence =
@@ -122,6 +127,7 @@ const initialState: MachineState = {
   },
   controller: { type: null, state: null, settings: null, firmware: null },
   limits: null,
+  mcp: null,
   workflow: 'idle',
   sender: null,
   feeder: null,
@@ -170,6 +176,7 @@ export function resetMachineState(prev: MachineState): MachineState {
     ...prev,
     controller: initialState.controller,
     limits: null,
+    mcp: null,
     workflow: 'idle',
     sender: null,
     feeder: null,

@@ -78,6 +78,7 @@ import type {
 import StatusPoller from './StatusPoller';
 import JobRunner from './JobRunner';
 import TravelGuard from './TravelGuard';
+import { mcpState } from '../mcp/arm';
 import { createCommandTable } from './commands';
 import type { CommandTable } from './commands';
 import {
@@ -770,6 +771,8 @@ class GrblController {
     }
     // Kinetiq: travel limits and homed axes
     socket.emit('machine:limits', this.travel.toJSON());
+    // Kinetiq MCP: access level and arm switch
+    socket.emit('mcp:state', mcpState());
   }
 
   removeConnection(socket: ControllerSocket): void {

@@ -68,6 +68,8 @@ interface OpenOptions {
 | `workflow:state` | `'idle' \| 'running' \| 'paused'` | Every workflow transition, and on attach | attached sockets | `GrblController.js:508-535, 1341-1344` |
 | `gcode:load` | `name: string, gcode: string, context: object` | A program was loaded, or a socket attached while one was loaded | attached sockets | `GrblController.js:1385, 1336-1339` |
 | `gcode:unload` | — | The program was unloaded | attached sockets | `GrblController.js:1400` |
+| `machine:limits` | `MachineLimits` (`src/lib/machine/travel.ts`): envelope, homed axes, travel, measurement, back-off, **Z guard** (`z: { top, travel, coarseFloor, stock }`) | On attach and whenever it changes **[Kinetiq-defined]** | attached sockets | `TravelGuard.ts` |
+| `mcp:state` | `{ level: 'off' \| 'read' \| 'stage' \| 'motion', armed: boolean, busy: string \| null }` | On attach and whenever the arm switch or Claude's activity changes **[Kinetiq-defined]** (§12) | attached sockets | `src/server/mcp/arm.ts` |
 
 "Attached sockets" means every socket that called `open` for this port (`addConnection`). A socket that has not called `open` receives only `startup`, `serialport:list` and the global `serialport:change`.
 
@@ -399,3 +401,31 @@ Observed on FluidNC v4.0.1: feed hold (`!`) on an **idle** machine puts FluidNC 
 Still in the backend but unused: the `write` event. Not carried over: the CNCjs REST API.
 
 Removed from the embedded backend: `tool:change` and `lasertest:*` (2026-11-08); CNCjs's `macro:run` and `macro:load` (macros stored in the rc `macros` list), `watchdir:load`, `autolevel:*` (6), `rapidOverride`, `sleep`, `statusreport`, `feeder:feed`, `feeder:start`, `feeder:stop` and the `start`/`stop`/`pause`/`resume` aliases (rewrite phase 1, 2026-11-09). Kinetiq's own `macro:run` (by id, macros in `kinetiq.macros`, §7.6) was added on 2026-11-11; `macro:load` (loading a macro as a program) was not brought back. The authoritative command list is `ControllerCommands` in `src/server/protocol.ts`.
+
+---
+
+## 12. Z guard and Kinetiq MCP **[Kinetiq-defined]**
+
+### 12.1 Z guard commands (`TravelGuard`, `docs/TRAVEL_LIMITS.md` "Z guard")
+
+Each one refuses (with a `[MSG:WARN: Kinetiq: … refused. …]` line on `serialport:read`) unless travel limits are on; the set commands also need the machine Idle with the workflow idle. Results arrive as `machine:limits`.
+
+| Command | Arguments | Effect |
+|---|---|---|
+| `z:setTop` | — | The current machine Z becomes Z top; Z jogs are then held to Z top − 2 mm. Lost on a controller restart or a position-losing alarm (`homed.z` false). |
+| `z:clearTop` | — | Forgets Z top and the job floor |
+| `z:setTravel` | `mm: number \| null` | Saves the Z travel (10–500 mm) in the rc file (`kinetiq.zTravel`), or forgets it. Coarse floor only. |
+| `z:setStock` | `{ thickness, spoilboardAllowance, toolStickout }` (mm) | Job floor at work Z0 − min(thickness + spoilboardAllowance, toolStickout − 3). Needs Z top and a work Z0 below the ceiling. Cleared when work Z0 changes. |
+| `z:clearStock` | — | Forgets the job floor |
+
+### 12.2 Arm switch
+
+| Command | Arguments | Effect |
+|---|---|---|
+| `mcp:arm` | `armed: boolean` | The UI's "Claude can move" switch. `true` is refused unless `KINETIQ_MCP=motion`. The backend turns it off on start, port close, any new alarm (except the one `measure_travel` trips on purpose) and when a motion tool finds no UI attached. Broadcast as `mcp:state`. |
+
+### 12.3 MCP endpoint
+
+`POST /api/kinetiq/mcp`: Model Context Protocol, Streamable HTTP transport, stateless, JSON responses (`docs/MCP.md`). Off (404) unless `KINETIQ_MCP` is `read`, `stage` or `motion`. Requests need a loopback `Host`, no `Origin` header, and `Authorization: Bearer <token>` whose sha256 matches rc `kinetiq.mcp.tokenHash` (`npm run mcp:token`); otherwise 401/403. `GET`/`DELETE` → 405. Body ≤ 2 MB.
+
+The tools drive the same controller commands the UI uses (`gcode:load`, `gcode:start`, `gcode:pause`, `gcode:stop`, `gcode`, `homing`, `unlock`, `reset`, `jogCancel`, `travel:*`, and `GrblController.travel.setStock`). Lines are sent through the Feeder one at a time with `context.__sender__ = 'kinetiq-mcp'`; every write is preceded by a `[MSG:INFO|WARN: Kinetiq MCP: …]` line on `serialport:read`. A program loaded by `stage_job` carries `{ kinetiqJobId, kinetiqSource: 'mcp' }` in its `gcode:load` context.

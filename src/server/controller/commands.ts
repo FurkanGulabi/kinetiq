@@ -17,6 +17,7 @@ import logger from '../logger';
 import { macroLines, validateMacroInput } from '../../lib/macros/macro';
 import { isExchangeBusy } from '../fluidnc/exchange';
 import { findMacro } from '../macros';
+import { setArmed } from '../mcp/arm';
 import { WORKFLOW_STATE_IDLE } from '../streaming/Workflow';
 import type { ControllerCommandName, ControllerCommands, WriteContext } from '../protocol';
 import type GrblController from './GrblController';
@@ -163,6 +164,26 @@ export const createCommandTable = (controller: GrblController): CommandTable => 
   'travel:apply': () => controller.travel.applyMeasure(),
   'travel:dismiss': () => controller.travel.dismissMeasure(),
   'travel:backoff': () => controller.travel.backoff(),
+  // Kinetiq: Z guard (TravelGuard; Z has no switch, see src/lib/machine/travel.ts)
+  'z:setTop': () => {
+    controller.travel.setZTop();
+  },
+  'z:clearTop': () => {
+    controller.travel.clearZTop();
+  },
+  'z:setTravel': (mm) => {
+    controller.travel.setZTravel(mm);
+  },
+  'z:setStock': (stock) => {
+    controller.travel.setStock(stock);
+  },
+  'z:clearStock': () => {
+    controller.travel.clearStock();
+  },
+  // Kinetiq MCP: the UI's "Claude can move the machine" switch (src/server/mcp/arm.ts)
+  'mcp:arm': (armed) => {
+    setArmed(armed === true, armed === true ? 'turned on in the UI' : 'turned off in the UI');
+  },
   // Kinetiq: run a saved macro by id (src/server/macros.ts). Content never comes from the socket.
   'macro:run': (id, context) => {
     const say = (level: 'INFO' | 'WARN', text: string) => controller.emit('serialport:read', `[MSG:${level}: Kinetiq: ${text}]`);

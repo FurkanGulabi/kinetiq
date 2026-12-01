@@ -91,7 +91,7 @@ function countLines(gcode: string): number {
   return n;
 }
 
-function sanitizeName(raw: string): string {
+export function sanitizeName(raw: string): string {
   const base = path.basename(raw.replace(/\\/g, '/')).replace(/[\u0000-\u001f]/g, '').trim();
   return base.slice(0, 200);
 }
@@ -127,26 +127,20 @@ function readBody(req: http.IncomingMessage, limit: number): Promise<Buffer> {
   });
 }
 
-async function upload(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
-  const name = sanitizeName(url.searchParams.get('name') || '');
-  if (!name) {
-    return fail(res, 400, 'A file name is required');
-  }
-  if (!ALLOWED_EXTENSIONS.has(path.extname(name).toLowerCase())) {
-    return fail(res, 415, `Unsupported file type. Use ${[...ALLOWED_EXTENSIONS].join(', ')}`);
-  }
-  const body = await readBody(req, MAX_JOB_BYTES);
-  const gcode = body.toString('utf8');
-  const lines = countLines(gcode);
-  if (lines === 0) {
-    return fail(res, 422, 'The file is empty');
-  }
-  if (body.includes(0)) {
-    return fail(res, 422, 'This looks like a binary file, not G-code');
-  }
-  const sha256 = crypto.createHash('sha256').update(body).digest('hex');
+/** The library, most recent first. */
+export async function listJobs(): Promise<JobRecord[]> {
+  return sortRecent(await loadIndex());
+}
 
-  const record = await exclusive(async () => {
+/**
+ * Saves a program in the library (the upload endpoint and Kinetiq MCP `stage_job` use it). The
+ * same name and content again keeps the existing record and its history. `name` must already be
+ * sanitized; `body` non-empty G-code text.
+ */
+export async function saveJob(name: string, body: Buffer): Promise<JobRecord> {
+  const lines = countLines(body.toString('utf8'));
+  const sha256 = crypto.createHash('sha256').update(body).digest('hex');
+  return exclusive(async () => {
     const records = await loadIndex();
     const now = Date.now();
     // Re-uploading the same file keeps its history instead of duplicating it.
@@ -173,6 +167,26 @@ async function upload(req: http.IncomingMessage, res: http.ServerResponse, url: 
     await Promise.all(sorted.slice(MAX_RECORDS).map((r) => fs.rm(gcodeFile(r.id), { force: true })));
     return created;
   });
+}
+
+async function upload(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
+  const name = sanitizeName(url.searchParams.get('name') || '');
+  if (!name) {
+    return fail(res, 400, 'A file name is required');
+  }
+  if (!ALLOWED_EXTENSIONS.has(path.extname(name).toLowerCase())) {
+    return fail(res, 415, `Unsupported file type. Use ${[...ALLOWED_EXTENSIONS].join(', ')}`);
+  }
+  const body = await readBody(req, MAX_JOB_BYTES);
+  const gcode = body.toString('utf8');
+  const lines = countLines(gcode);
+  if (lines === 0) {
+    return fail(res, 422, 'The file is empty');
+  }
+  if (body.includes(0)) {
+    return fail(res, 422, 'This looks like a binary file, not G-code');
+  }
+  const record = await saveJob(name, body);
   send(res, 201, record);
 }
 

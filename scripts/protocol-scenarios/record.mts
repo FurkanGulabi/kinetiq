@@ -16,16 +16,21 @@
  * The UI's own sequencing code (src/lib/cnc/client.ts, lineSequence.ts, probe.ts,
  * src/lib/leveling/run.ts) depends on the browser store, React and the socket singleton, so it is
  * mirrored here (each mirror names its source). The pure builders are imported as they are:
- * commands.ts (jog lines), heightmap.ts and compensate.ts (leveling).
+ * commands.ts (jog lines), probeSteps.ts (the Z probe's lines), heightmap.ts and compensate.ts (leveling).
+ *
+ * Scenario 12-mcp drives Kinetiq MCP over HTTP (src/server/mcp) like Claude Code would, with the
+ * socket standing in for the person at the UI (arm switch, Z top, the probe tap).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { io } from 'socket.io-client';
-import { goToZeroLines, jogLine, WCS_P } from '../../src/lib/cnc/commands.ts';
+import { goToZeroLines, jogLine } from '../../src/lib/cnc/commands.ts';
+import { probeSteps } from '../../src/lib/cnc/probeSteps.ts';
 import { compensate } from '../../src/lib/leveling/compensate.ts';
 import { gridAxis, probeOrder, type HeightMap } from '../../src/lib/leveling/heightmap.ts';
 
@@ -35,6 +40,8 @@ const FIXTURES = path.join(HERE, 'fixtures');
 const FORBIDDEN_PORTS = new Set([8000]); // the user's own Kinetiq server
 const BAUDRATE = 115200; // src/lib/cnc/protocol.ts DEFAULT_BAUDRATE
 const CLIENT_ID = 'kinetiq-protocol'; // context.__sender__, like client.ts clientId
+/** MCP bearer token of the scenarios that enable MCP; its sha256 goes into the temp rc file (npm run mcp:token does the same). */
+const MCP_TOKEN = 'kinetiq-protocol-mcp-token';
 
 /* ------------------------------------------------------------------------------------------------
  * CLI
@@ -218,6 +225,8 @@ class Session {
   state: ControllerState = {};
   stateAt = 0;
   sender: { name?: string; total?: number } | null = null;
+  mcpArmed = false;
+  limitsZ: { top: number | null; travel: number | null; stock: { depth: number } | null } | null = null;
   private readListeners = new Set<(line: string) => void>();
   private changeListeners = new Set<() => void>();
   private events: fs.WriteStream;
@@ -266,6 +275,15 @@ class Session {
     });
     s.on('sender:status', (st: { name?: string; total?: number }) => {
       this.sender = st;
+      this.changed();
+    });
+    s.on('mcp:state', (st: { armed: boolean; busy: string | null }) => {
+      this.mcpArmed = st.armed;
+      this.log('mcp:state', st);
+      this.changed();
+    });
+    s.on('machine:limits', (l: { z?: Session['limitsZ'] }) => {
+      this.limitsZ = l.z ?? null;
       this.changed();
     });
     s.on('serialport:read', (line: unknown) => {
@@ -416,6 +434,41 @@ class Session {
     return json;
   }
 
+  private mcpId = 0;
+
+  /** One Kinetiq MCP tool call (JSON-RPC over the Streamable HTTP endpoint, as Claude Code sends it). */
+  async mcp(tool: string, args: Record<string, unknown> = {}): Promise<{ isError: boolean; text: string; data: Record<string, unknown> | null }> {
+    const res = await fetch(`${this.base}/api/kinetiq/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${MCP_TOKEN}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++this.mcpId, method: 'tools/call', params: { name: tool, arguments: args } }),
+    });
+    const body = (await res.json()) as { result?: { isError?: boolean; content?: { text?: string }[] }; error?: unknown };
+    if (!res.ok || !body.result) throw new Error(`MCP ${tool} → ${res.status} ${JSON.stringify(body.error ?? body)}`);
+    const text = body.result.content?.[0]?.text ?? '';
+    let data: Record<string, unknown> | null = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+    this.log('mcp', tool, body.result.isError ? 'ERROR' : 'ok', text.slice(0, 300));
+    return { isError: !!body.result.isError, text, data };
+  }
+
+  /** An MCP call that must succeed. */
+  async mcpOk(tool: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    const r = await this.mcp(tool, args);
+    if (r.isError) throw new Error(`MCP ${tool} failed: ${r.text}`);
+    return r.data ?? {};
+  }
+
+  /** An MCP call that must be refused; `match` must appear in the reason. */
+  async mcpRefused(tool: string, args: Record<string, unknown>, match: string): Promise<void> {
+    const r = await this.mcp(tool, args);
+    if (!r.isError || !r.text.includes(match)) throw new Error(`MCP ${tool} should be refused with "${match}", got: ${r.text.slice(0, 300)}`);
+  }
+
   async close(): Promise<void> {
     if (!this.socket) return;
     if (this.socket.connected) {
@@ -476,7 +529,7 @@ function sendStep(s: Session, line: string, probe = false): Promise<{ x: number;
 
 const n3 = (v: number) => Number(v.toFixed(3)).toString(); // probe.ts / run.ts n()
 
-/** lineSequence.ts restoreModalLine */
+/** lineSequence.ts restoreModalLine (re-exported from probeSteps.ts) */
 const restoreModalLine = (distance?: string, units?: string) => `${distance === 'G91' ? 'G91' : 'G90'}${units === 'G20' ? ' G20' : ' G21'}`;
 
 /** probe.ts DEFAULT_PROBE_SETTINGS with a plate thickness entered. */
@@ -489,22 +542,14 @@ async function modal(s: Session): Promise<Record<string, string>> {
 }
 
 /**
- * probe.ts runProbe() / buildSteps(). On failure the UI immediately sends the restore line unless the
- * last status says Alarm; here the decision waits 750 ms (three status polls) so it does not depend on
- * whether a status report arrived between the ALARM line and the check.
+ * probe.ts runProbe(), with the line list from probeSteps.ts (pure, imported). On failure the UI
+ * immediately sends the restore line unless the last status says Alarm; here the decision waits
+ * 750 ms (three status polls) so it does not depend on whether a status report arrived between the
+ * ALARM line and the check.
  */
 async function runProbe(s: Session, thickness: number): Promise<number | null> {
   const m = await modal(s);
-  const steps: { line: string; probe?: boolean }[] = [
-    { line: 'G21 G91' },
-    { line: `G38.2 Z-${n3(PROBE.maxTravel)} F${n3(PROBE.fastFeed)}`, probe: true },
-    { line: `G0 Z${n3(PROBE.backoff)}` },
-    { line: `G38.2 Z-${n3(PROBE.backoff + 1)} F${n3(PROBE.slowFeed)}`, probe: true },
-    { line: 'G90' },
-    { line: `G10 L20 P${WCS_P[m.wcs || 'G54'] ?? 1} Z${n3(thickness)}` },
-    { line: `G91 G0 Z${n3(PROBE.retract)}` },
-    { line: restoreModalLine(m.distance || 'G90', m.units || 'G21') },
-  ];
+  const steps = probeSteps({ thickness, ...PROBE }, m.wcs || 'G54', m.distance || 'G90', m.units || 'G21');
   let contactZ: number | null = null;
   for (let i = 0; i < steps.length; i++) {
     try {
@@ -597,6 +642,8 @@ interface Scenario {
   allowedStart?: string[];
   /** Run the server with Kinetiq travel limits on (default off: the fake is not that machine). */
   travelLimits?: boolean;
+  /** KINETIQ_MCP for the server (default off); the MCP token is written into the temp rc file. */
+  mcp?: 'read' | 'stage' | 'motion';
   run(s: Session): Promise<void>;
 }
 
@@ -862,6 +909,95 @@ const SCENARIOS: Record<string, Scenario> = {
       await sleep(500);
     },
   },
+
+  '12-mcp': {
+    description: 'Kinetiq MCP: refused until armed, home, X/Y jog, Z guard (Z top, probe with tap, job floor), drill grid staged without serial traffic, started; refusals write nothing',
+    travelLimits: true,
+    mcp: 'motion',
+    async run(s) {
+      const armed = (on: boolean) => s.waitFor(() => s.mcpArmed === on, 5000, `arm switch ${on ? 'on' : 'off'}`);
+      const quietSince = async () => s.trace.waitQuiet(400, 10000);
+      const expectNoTraffic = async (label: string, from: number) => {
+        await sleep(600);
+        const now = s.trace.traffic().length;
+        if (now !== from) throw new Error(`${label} wrote to the serial port: ${s.trace.traffic().slice(from).map((r) => r.text).join(' | ')}`);
+      };
+
+      // Refused before the person arms Claude: nothing reaches the port.
+      let mark = await quietSince();
+      await s.mcpRefused('jog', { x: -10, confirm_z_clear: true }, 'arm switch is off');
+      await expectNoTraffic('a refused jog', mark);
+
+      // The person turns on "Claude can move" (UI top bar → mcp:arm).
+      s.command('mcp:arm', true);
+      await armed(true);
+
+      // Home (Z top is not set yet, so the person confirmed the bit is clear).
+      await s.mcpRefused('home', {}, 'confirm_z_clear');
+      await s.mcpOk('home', { confirm_z_clear: true });
+      await s.waitIdle();
+
+      // X/Y jog; Z jogs refused without Z top; the person sets Z top at Z 0 and the Z travel.
+      await s.mcpOk('jog', { x: -50, y: 50, confirm_z_clear: true });
+      mark = await quietSince();
+      await s.mcpRefused('jog', { z: -5 }, 'Z top is not set');
+      await expectNoTraffic('a Z jog without Z top', mark);
+      s.command('z:setTop');
+      s.command('z:setTravel', 100);
+      await s.waitFor(() => s.limitsZ?.top === 0 && s.limitsZ?.travel === 100, 5000, 'Z top and Z travel');
+      mark = await quietSince();
+      await s.mcpRefused('jog', { z: -5 }, 'job floor is not set');
+      await expectNoTraffic('a Z jog down without a job floor', mark);
+
+      // The person lowers Z near the stock (UI jog pad), then Claude probes: the tap is the continuity check.
+      const lowered = s.nextRead((l) => l === 'ok', 10000, 'ok for the person\'s Z jog');
+      s.gcode(jogLine('Z', -1, 10, 1000, 'mm'));
+      await lowered;
+      await s.waitIdle();
+      await s.mcpOk('set_work_zero', { axes: ['x', 'y'] });
+      const tapAsked = s.nextRead((l) => l.includes('Kinetiq MCP: probe Z: touch the plate'), 10000, 'the tap request');
+      const probe = s.mcpOk('probe_z', { plate_thickness: 0, tap_timeout_s: 20 });
+      await tapAsked;
+      s.writeln('$FAKE/TAP');
+      const probed = await probe;
+      if (probed.probed !== true) throw new Error(`probe_z did not probe: ${JSON.stringify(probed)}`);
+      await s.waitIdle();
+      await s.mcpOk('set_stock', { thickness: 6, spoilboard_allowance: 0.5, tool_stickout: 20 });
+      await s.waitFor(() => s.limitsZ?.stock?.depth === 6.5, 5000, 'the job floor');
+
+      // Below the job floor: refused, nothing sent.
+      mark = await quietSince();
+      await s.mcpRefused('jog', { z: -10, mode: 'work' }, 'below the job floor');
+      await expectNoTraffic('a jog below the job floor', mark);
+
+      // A drill grid: generated and staged without a single byte on the serial port.
+      mark = await quietSince();
+      const grid = await s.mcpOk('generate_drill_grid', {
+        name: 'protocol grid', stock_width: 30, stock_height: 20, stock_thickness: 6, origin_corner: 'bottom-left',
+        margin: 5, pitch: 10, hole_diameter: 3, tool_diameter: 3, through: true, breakthrough: 0.5, peck_depth: 3, spindle_rpm: 12000,
+      });
+      if (grid.holes !== 6) throw new Error(`expected 6 holes, got ${grid.holes}`);
+      const bad = await s.mcp('validate_gcode', { gcode: 'G21 G90\nG0 Z5\nM3 S1000\nG1 Z-9 F100\n$H\n', purpose: 'start' });
+      if (!bad.text.includes('below the job floor') || !bad.text.includes('system commands')) throw new Error(`validate_gcode should block: ${bad.text.slice(0, 300)}`);
+      const staged = await s.mcpOk('stage_job', { draft_id: grid.draft_id });
+      if (staged.staged !== true) throw new Error(`stage_job did not stage: ${JSON.stringify(staged)}`);
+      await expectNoTraffic('generate, validate and stage', mark);
+
+      // Raise Z a little, then start: the program goes out as generated.
+      await s.mcpOk('jog', { z: 8, mode: 'work' });
+      await s.mcpOk('start_job', { checklist_confirmed_by_user: true });
+      await s.waitWorkflow('running', 5000);
+      await s.waitWorkflow('idle', 120000);
+      await s.waitIdle();
+
+      // The person turns the switch off: refused again.
+      s.command('mcp:arm', false);
+      await armed(false);
+      mark = await quietSince();
+      await s.mcpRefused('jog', { z: 1 }, 'arm switch is off');
+      await expectNoTraffic('a jog after disarming', mark);
+    },
+  },
 };
 
 /* ------------------------------------------------------------------------------------------------
@@ -883,6 +1019,11 @@ async function runScenario(name: string, sc: Scenario): Promise<void> {
     fake = startProcess('python3', [path.join(ROOT, 'scripts/fake-controller.py'), '--link', link, '--rc', rc, '--trace', traceFile, ...(sc.fakeArgs ?? [])], path.join(tmp, 'fake.log'), process.env);
     await until(() => fs.existsSync(link) && fs.existsSync(rc) && fs.existsSync(traceFile), 10000, 'the fake controller');
 
+    if (sc.mcp) {
+      const rcData = JSON.parse(fs.readFileSync(rc, 'utf8'));
+      rcData.kinetiq = { ...(rcData.kinetiq ?? {}), mcp: { tokenHash: crypto.createHash('sha256').update(MCP_TOKEN, 'utf8').digest('hex') } };
+      fs.writeFileSync(rc, JSON.stringify(rcData, null, 4));
+    }
     if (await portInUse(opt.port)) throw new Error(`port ${opt.port} is already in use; pass --port with a free port`);
     server = startProcess(process.execPath, ['--import', 'tsx', 'server.ts'], path.join(tmp, 'server.log'), {
       ...process.env,
@@ -896,6 +1037,7 @@ async function runScenario(name: string, sc: Scenario): Promise<void> {
       KINETIQ_CONFIG_BACKUP_DIR: path.join(tmp, 'config-backups'),
       KINETIQ_LOG_LEVEL: process.env.KINETIQ_LOG_LEVEL || 'info',
       KINETIQ_TRAVEL_LIMITS: sc.travelLimits ? 'on' : 'off',
+      KINETIQ_MCP: sc.mcp ?? 'off',
     });
     await until(() => fs.readFileSync(path.join(tmp, 'server.log'), 'utf8').includes('Kinetiq ready') || (server!.exitCode !== null && 'exited'), 60000, 'the server').then((v) => {
       if (v === 'exited') throw new Error('the server exited during startup (see server.log)');

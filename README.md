@@ -14,7 +14,8 @@ Kinetiq is one Next.js application with a built-in CNC backend: the GRBL server 
 - **Live 3D view** of the tool, the work origin and the loaded toolpath. The executed part of a running job is greyed out.
 - **Position and jog**: work and machine coordinates, a jog pad with step and feed presets, Go to, Zero and Home per axis, and optional keyboard jogging (one step per key press).
 - **Jobs**: upload G-code (`.nc`, `.gcode`, `.gc`, `.ngc`, `.tap`, `.cnc`, `.txt`), keep a library of recent jobs, Start / Pause / Resume / Stop, feed and spindle overrides, and a remaining-time estimate.
-- **Travel limits**: jogs are kept inside the work area and a job cannot start unless it fits ([docs/TRAVEL_LIMITS.md](docs/TRAVEL_LIMITS.md)).
+- **Travel limits**: jogs are kept inside the work area and a job cannot start unless it fits, including a **Z guard** for a Z axis without limit switches ([docs/TRAVEL_LIMITS.md](docs/TRAVEL_LIMITS.md)).
+- **Claude (MCP)**: connect Claude Code, describe a job in words ("5 mm holes every 10 mm in this sheet") and let it generate, check and load the program, and, behind an arm switch you control, move the machine ([docs/MCP.md](docs/MCP.md)). Off by default.
 - **Probe Z** with a touch plate, and **bed leveling** with a probed height map ([docs/BED_LEVELING.md](docs/BED_LEVELING.md)).
 - **FluidNC settings editor**: read, edit and save `config.yaml` over USB, with automatic backups ([docs/SETTINGS_EDITOR.md](docs/SETTINGS_EDITOR.md)).
 - **Macros**: saved G-code snippets you run with one click.
@@ -90,6 +91,7 @@ Kinetiq is configured with environment variables.
 | `KINETIQ_CONFIG_BACKUP_DIR` | `~/.kinetiq/config-backups` | FluidNC config backups made before each save |
 | `KINETIQ_TRAVEL_LIMITS` | `on` | `off` disables the travel limits |
 | `KINETIQ_LOG_LEVEL` | `info` | Backend log level. `silly` logs every serial line. |
+| `KINETIQ_MCP` | `off` | Kinetiq MCP for Claude Code: `read`, `stage` or `motion` ([docs/MCP.md](docs/MCP.md)) |
 
 UI preferences (widget positions, jog step, keyboard jog) are kept in the browser. Machine state is never stored: the UI always shows what the controller reports.
 
@@ -122,7 +124,8 @@ There is no test suite. Backend changes are checked by recording the exact seria
 | Document | Contents |
 |---|---|
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Connection problems, alarms, disabled controls |
-| [docs/TRAVEL_LIMITS.md](docs/TRAVEL_LIMITS.md) | Work-area limits and measuring the travel |
+| [docs/TRAVEL_LIMITS.md](docs/TRAVEL_LIMITS.md) | Work-area limits, measuring the travel, the Z guard |
+| [docs/MCP.md](docs/MCP.md) | Connecting Claude Code: setup, arm switch, tools, security |
 | [docs/BED_LEVELING.md](docs/BED_LEVELING.md) | Height-map probing and leveled jobs |
 | [docs/SETTINGS_EDITOR.md](docs/SETTINGS_EDITOR.md) | FluidNC config editor |
 | [docs/FAKE_CONTROLLER.md](docs/FAKE_CONTROLLER.md) | Developing without a machine |

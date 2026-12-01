@@ -3,7 +3,9 @@
  * Connection states follow docs/API_REFERENCE.md §5.2 — no states the backend cannot support.
  */
 import { toolpathFor } from '@/lib/gcode/toolpath';
+import { fitKey, NO_FIT, programFit, type FitInput, type ProgramFit } from '@/lib/machine/fit';
 import { AXIS_KEYS, checkFit, LIMIT_EPSILON_MM, type AxisKey, type AxisRange } from '@/lib/machine/travel';
+import { MCP_BUSY_TAP } from './protocol';
 import type { MachineState } from './store';
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -91,6 +93,7 @@ export interface ControlState {
  * While one runs, other line commands are blocked so they cannot interleave with it.
  */
 export function busyReason(s: MachineState): string | null {
+  if (s.mcp?.busy) return `Claude is ${s.mcp.busy}`;
   if (s.configBusy) return 'Settings operation in progress';
   if (s.probe.phase === 'running') return 'Probing in progress';
   if (s.leveling.phase === 'running') return 'Height-map probing in progress';
@@ -105,7 +108,8 @@ export function busyReason(s: MachineState): string | null {
 export function consoleView(s: MachineState): ControlState {
   if (s.connection.phase !== 'open') return { enabled: false, reason: 'Connect to a controller first' };
   if (s.workflow !== 'idle') return { enabled: false, reason: 'Not available while a job is running or paused' };
-  const busy = busyReason(s);
+  // While Claude's probe_z only waits for the plate tap, no line is in flight: the console may be used.
+  const busy = s.mcp?.busy === MCP_BUSY_TAP ? null : busyReason(s);
   if (busy) return { enabled: false, reason: busy };
   return { enabled: true };
 }
@@ -319,7 +323,7 @@ export interface JobView {
   reason: string | null;
   stopping: boolean;
   stopFailure: string | null;
-  program: { name: string; lines: number; jobId: string | null } | null;
+  program: { name: string; lines: number; jobId: string | null; source: 'mcp' | null } | null;
   /** Acknowledged lines over total (total includes the backend's %wait line). */
   progress: { received: number; sent: number; total: number; percent: number } | null;
   startTime: number | null;
@@ -378,6 +382,7 @@ export function jobView(s: MachineState, now: number): JobView {
         // The backend appends one "%wait" line; show the file's own line count.
         lines: Math.max(0, (sender?.total ?? 0) - 1),
         jobId: s.program.jobId,
+        source: s.program.source,
       }
     : null;
 
@@ -658,10 +663,12 @@ export function travelView(s: MachineState): { active: boolean; axes: Record<'X'
     const range = envelope?.[a] ?? null;
     const homed = s.limits?.homed[a] ?? false;
     const known = range !== null && homed && Number.isFinite(pos[a]);
+    // Z below Z top without a job floor is open for the person (Z guard): no distance to show.
+    const openFloor = a === 'z' && !s.limits?.z?.stock;
     return {
       range,
       homed,
-      roomNeg: known ? Math.max(0, pos[a] - range.min) / scale : null,
+      roomNeg: known && !openFloor ? Math.max(0, pos[a] - range.min) / scale : null,
       roomPos: known ? Math.max(0, range.max - pos[a]) / scale : null,
     };
   };
@@ -727,53 +734,30 @@ export function keyboardJogView(s: MachineState, opts: { enabled: boolean; colla
   return { active: true, cancel, reason: jog.canJog ? null : jog.reason };
 }
 
-export interface ProgramFitView {
-  /** Set when the job must not start: not homed, or it does not fit. */
-  blocks: string | null;
-  /** 'off' = travel limits off or no program. */
-  status: 'off' | 'unknown' | 'fits' | 'overflow';
-  /** Sides the program exceeds, e.g. "X− by 12.5 mm". */
-  overflows: string[];
-  /** Parts of the program the check cannot cover (not blocking; the firmware's soft limits still apply). */
-  unchecked: string[];
-}
+export type ProgramFitView = ProgramFit;
 
-const NO_FIT: ProgramFitView = { blocks: null, status: 'off', overflows: [], unchecked: [] };
 let fitCache: { key: string; gcode: string; view: ProgramFitView } | null = null;
 
 /**
  * Does the loaded program fit inside the travel limits with the current work zero? Checked in
- * machine coordinates: the toolpath bounds (work) plus the work offset, against the envelope.
+ * machine coordinates: the toolpath bounds (work) plus the work offset, against the envelope
+ * (X/Y, and Z while the Z guard has a Z top). The rule itself is lib/machine/fit.ts, shared with
+ * the backend (Kinetiq MCP).
  */
 export function programFitView(s: MachineState): ProgramFitView {
-  const envelope = s.limits?.envelope;
-  const gcode = s.program?.gcode;
-  if (!envelope || !gcode) return NO_FIT;
-
-  const limited = AXIS_KEYS.filter((a) => envelope[a] !== null);
-  const notHomed = limited.filter((a) => !s.limits?.homed[a]);
-  if (notHomed.length) {
-    const names = notHomed.map((a) => a.toUpperCase()).join(' and ');
-    return { blocks: `Home the machine first: ${names} is not homed, so the job cannot be checked against the travel limits`, status: 'unknown', overflows: [], unchecked: [] };
-  }
-  const wco = workOffsetMm(s);
-  if (!wco) return { blocks: 'Waiting for the work position', status: 'unknown', overflows: [], unchecked: [] };
-
-  const wcs = s.controller.state?.parserstate?.modal?.wcs || 'G54';
-  const tp = toolpathFor(gcode);
-  // A program with relative moves from its start is checked from where the machine is now.
-  const start = tp.startBounds ? machinePositionMm(s) : null;
-  const key = `${wcs}|${limited.map((a) => wco[a].toFixed(3)).join(',')}|${start ? limited.map((a) => start[a].toFixed(3)).join(',') : ''}`;
-  if (fitCache && fitCache.gcode === gcode && fitCache.key === key) return fitCache.view;
-
-  const fit = checkFit({ ...tp, bounds: tp.fitBounds }, envelope, wco, wcs, start ?? undefined);
-  const view: ProgramFitView = {
-    blocks: fit.fits ? null : `Does not fit in the travel limits: ${fit.overflows.join(', ')}. Move the work zero or the job.`,
-    status: fit.fits ? 'fits' : 'overflow',
-    overflows: fit.overflows,
-    unchecked: fit.unchecked,
+  if (!s.limits?.envelope || !s.program?.gcode) return NO_FIT;
+  const input: FitInput = {
+    gcode: s.program.gcode,
+    limits: s.limits,
+    wco: workOffsetMm(s),
+    machinePos: machinePositionMm(s),
+    wcs: s.controller.state?.parserstate?.modal?.wcs || 'G54',
   };
-  fitCache = { key, gcode, view };
+  // Relative moves at the start are checked from the current position, which changes the key only then.
+  const key = fitKey({ ...input, machinePos: toolpathFor(s.program.gcode).startBounds ? input.machinePos : null });
+  if (fitCache && fitCache.gcode === s.program.gcode && fitCache.key === key) return fitCache.view;
+  const view = programFit(input);
+  fitCache = { key, gcode: s.program.gcode, view };
   return view;
 }
 
@@ -832,4 +816,35 @@ export function macroView(s: MachineState): MacroView {
   if (feeder?.phase === 'held') return { run: off('Earlier commands are held (M0/M1/M6): Reset clears them'), feeder };
   if (feeder) return { run: off('Earlier commands are still being sent'), feeder };
   return { run: { enabled: true }, feeder };
+}
+
+export interface ClaudeView {
+  /** Show the Claude control in the top bar (KINETIQ_MCP is not off and the port is open). */
+  visible: boolean;
+  /** KINETIQ_MCP=motion: the arm switch is offered. */
+  canArm: boolean;
+  armed: boolean;
+  /** What Claude is doing now, or null. */
+  busy: string | null;
+  label: string;
+  title: string;
+}
+
+/**
+ * The top-bar Claude control (Kinetiq MCP, docs/MCP.md). The arm switch lets Claude move the machine;
+ * the backend turns it off on any new alarm and when the port closes, and refuses motion while no
+ * UI is open.
+ */
+export function claudeView(s: Pick<MachineState, 'mcp'> & { connection: Pick<MachineState['connection'], 'phase'> }): ClaudeView {
+  const mcp = s.mcp;
+  const hidden: ClaudeView = { visible: false, canArm: false, armed: false, busy: null, label: '', title: '' };
+  if (!mcp || mcp.level === 'off' || s.connection.phase !== 'open') return hidden;
+  const canArm = mcp.level === 'motion';
+  const label = mcp.busy ? `Claude: ${mcp.busy}` : mcp.armed ? 'Claude can move' : canArm ? 'Claude cannot move' : mcp.level === 'stage' ? 'Claude: load only' : 'Claude: read only';
+  const title = canArm
+    ? mcp.armed
+      ? 'Claude may move this machine (Kinetiq MCP). Click to take that away. Hold and Reset always work.'
+      : 'Click to let Claude move this machine (Kinetiq MCP). It turns off by itself on any alarm.'
+    : `Kinetiq MCP is at "${mcp.level}": Claude can ${mcp.level === 'stage' ? 'read the machine and load jobs' : 'read the machine'}, not move it.`;
+  return { visible: true, canArm, armed: mcp.armed, busy: mcp.busy, label, title };
 }

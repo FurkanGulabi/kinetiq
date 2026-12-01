@@ -14,6 +14,7 @@ import { jogView } from '@/lib/cnc/derive';
 import type { MachineState } from '@/lib/cnc/store';
 import { MEASURE_BACKOFF_MM, MEASURE_FEED_MM_PER_MIN, type LimitedAxis } from '@/lib/machine/travel';
 import { Button } from '@/components/ui/Button';
+import { ZGuardSection } from './ZGuardSection';
 
 const AXES: LimitedAxis[] = ['x', 'y'];
 const FAR_SIDE: Record<LimitedAxis, string> = { x: 'left end (X−)', y: 'far end (Y+)' };
@@ -154,6 +155,8 @@ export function TravelSection({ machine }: { machine: MachineState }) {
           </Button>
         </div>
       ) : null}
+
+      <ZGuardSection machine={machine} />
     </div>
   );
 }

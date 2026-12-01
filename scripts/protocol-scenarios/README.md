@@ -45,6 +45,7 @@ The fake writes one record per received unit: `<ms since start>\t<record>`. A re
 | `09-leveling` | | Z probe (plate 0), the `leveling/run.ts` 3×3 probe grid over 20×20 mm, then `fixtures/job-level.nc` compensated with `compensate()` and run |
 | `10-travel-limits` | | Travel limits on (`KINETIQ_TRAVEL_LIMITS=on`, off in every other scenario): X jog blocked before homing, Z jog sent, Home, jogs inside, shortened to the limit and blocked at it, two queued jogs, a jog typed in the console. See docs/TRAVEL_LIMITS.md |
 | `11-macros` | | Macro API: create a 6-line macro over HTTP (with `%var=`, `[expr]` and a `$J=` line), `macro:run` while a job is paused at M0 (refused, nothing sent; job stopped), `macro:run` twice at once (first runs line by line, second refused: Feeder busy), delete it over HTTP, `macro:run` again (refused: unknown id). Added 2026-11-11 with its own baseline |
+| `12-mcp` | | Kinetiq MCP over HTTP (`KINETIQ_MCP=motion`, travel limits on), the socket standing in for the person: a jog before the arm switch is on (refused, nothing sent); `mcp:arm`; `home` (refused without `confirm_z_clear`, then `$H`); an X/Y jog; Z jogs refused without Z top and, after `z:setTop` / `z:setTravel`, refused downward without a job floor; the person jogs Z down; `set_work_zero` X Y; `probe_z` waits for the tap (`$FAKE/TAP`) and sends the `probeSteps.ts` lines; `set_stock`; a jog below the job floor (refused, nothing sent); `generate_drill_grid` + `validate_gcode` + `stage_job` (no serial traffic at all); a Z jog; `start_job` (the 6-hole program goes out as generated); arm switch off, jog refused. Added 2026-12-01 with its own baseline |
 
 ### Reproducible timing
 
@@ -57,7 +58,7 @@ Commands go out at points in the serial stream that are the same in every run, s
 
 ### Where the driver differs from the UI
 
-The UI's sequencing code (`src/lib/cnc/client.ts`, `lineSequence.ts`, `probe.ts`, `src/lib/leveling/run.ts`) needs the browser store, React and the socket singleton, so it can't be imported in Node. `record.mts` mirrors it, and each mirror names its source. The pure builders are imported as they are: `commands.ts` (jog / go-to-zero lines, `WCS_P`), `heightmap.ts` (`gridAxis`, `probeOrder`) and `compensate.ts`. If one of the mirrored UI functions changes, update the mirror and re-record the baseline.
+The UI's sequencing code (`src/lib/cnc/client.ts`, `lineSequence.ts`, `probe.ts`, `src/lib/leveling/run.ts`) needs the browser store, React and the socket singleton, so it can't be imported in Node. `record.mts` mirrors it, and each mirror names its source. The pure builders are imported as they are: `commands.ts` (jog / go-to-zero lines), `probeSteps.ts` (the Z probe's line list, shared with Kinetiq MCP `probe_z`), `heightmap.ts` (`gridAxis`, `probeOrder`) and `compensate.ts`. If one of the mirrored UI functions changes, update the mirror and re-record the baseline.
 
 - Probe failure: after a failed step the UI immediately sends the restore line unless the last status says Alarm. The driver waits 750 ms (three status polls) before it decides, so the result does not depend on whether a status report arrived in between. With `ALARM:5` both end up not sending it.
 - Leveling: the map id and time are fixed (`emptyMap()` uses `Date.now()` and a random id). The UI's checks before applying the map (offset drift, job area) send nothing and are skipped. The `?`/`$G` polls are the backend's own timer, as in the UI.
@@ -69,4 +70,4 @@ The UI's sequencing code (`src/lib/cnc/client.ts`, `lineSequence.ts`, `probe.ts`
 - `record.mts`: the driver (run by `tsx`: `npm run protocol:record`)
 - `compare.mjs`: normalizer and diff (`npm run protocol:compare`)
 - `fixtures/`: the G-code programs the scenarios load
-- `baseline/`: traces recorded with the CNCjs JavaScript backend (2026-11-09); later Kinetiq scenarios (`11-macros`) were recorded when they were added
+- `baseline/`: traces recorded with the CNCjs JavaScript backend (2026-11-09); later Kinetiq scenarios (`11-macros`, `12-mcp`) were recorded when they were added

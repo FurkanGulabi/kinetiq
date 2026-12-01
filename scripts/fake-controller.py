@@ -199,6 +199,7 @@ S = {
     'ov': [100, 100, 100],       # feed, rapid, spindle
     'spindle': 0,
     'prb': None,
+    'pin_until': 0.0,  # probe input reads on (Pn:P) until this time: `$FAKE/TAP` (a person tapping the plate)
 }
 files = {CONFIG_FILE: SAMPLE_CONFIG}
 running_config = SAMPLE_CONFIG
@@ -212,8 +213,9 @@ def status_report():
         moving = bool(S['queue'])
         state = 'Hold:0' if S['hold'] and moving else S['state']
         feed = S['queue'][0]['f'] if moving and not S['hold'] else 0
-        return '<%s|MPos:%.3f,%.3f,%.3f|FS:%d,%d|WCO:%.3f,%.3f,%.3f|Ov:%d,%d,%d>\r\n' % (
-            state, p[0], p[1], p[2], feed, S['spindle'], w[0], w[1], w[2], *S['ov'])
+        pins = '|Pn:P' if time.time() < S['pin_until'] else ''
+        return '<%s|MPos:%.3f,%.3f,%.3f|FS:%d,%d|WCO:%.3f,%.3f,%.3f|Ov:%d,%d,%d%s>\r\n' % (
+            state, p[0], p[1], p[2], feed, S['spindle'], w[0], w[1], w[2], *S['ov'], pins)
 
 
 def words(line):
@@ -373,6 +375,11 @@ def handle_line(raw):
                     '[TLO:0.000]\r\n[PRB:%.3f,%.3f,%.3f:%d]\r\nok' % (*S['wco'], *prb, 1 if S['prb'] else 0))
     if upper == '$$':
         return '$0=4\r\n$1=255\r\n$10=1\r\n$13=0\r\n$20=0\r\n$21=0\r\n$22=1\r\n$110=5000\r\n$111=5000\r\n$112=1000\r\nok'
+    if upper == '$FAKE/TAP':
+        # Fake only: the probe input reads on for 0.6 s, as when a person taps the plate against the bit.
+        with lock:
+            S['pin_until'] = time.time() + 0.6
+        return 'ok'
     if upper == '$X':
         with lock:
             if S['state'] == 'Alarm':

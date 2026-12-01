@@ -53,7 +53,7 @@ The UI follows a small set of interaction and visual rules. §9 has the details.
 
 ```
 kinetiq/
-├── package.json                 name: "kinetiq"; scripts: dev / build / start / typecheck / fake-controller / dev:fake
+├── package.json                 name: "kinetiq"; scripts: dev / build / start / typecheck / fake-controller / dev:fake / mcp:token
 ├── server.ts                    custom server: http.Server + Kinetiq HTTP APIs + Next handler + SocketEngine + shutdown
 ├── tsconfig.json                app (Next)
 ├── tsconfig.server.json         server.ts → dist/server.js (CommonJS, Node target)
@@ -63,6 +63,7 @@ kinetiq/
 ├── scripts/
 │   ├── start.mjs                npm start: dist/server.js in production mode, on any shell
 │   ├── dev-fake.mjs             npm run dev:fake: npm run dev with the fake controller's rc file
+│   ├── mcp-token.mjs            npm run mcp:token: create/rotate the Kinetiq MCP token (hash in the rc file, MCP.md)
 │   ├── fake-controller.py       fake FluidNC on a pseudo-terminal (FAKE_CONTROLLER.md)
 │   ├── protocol-scenarios/      protocol diff: record.mts, compare.mjs, baseline/ (its own README.md)
 │   └── build-fluidnc-schema.mjs generates src/lib/fluidnc/schema.json (SETTINGS_EDITOR.md)
@@ -75,6 +76,8 @@ kinetiq/
     │   ├── jobs.ts              /api/kinetiq/jobs (job library)
     │   ├── macros.ts            /api/kinetiq/macros (saved macros, rc key kinetiq.macros; macro:run lookup)
     │   ├── fluidnc/             /api/kinetiq/machine-config (settings editor): exchange.ts, xmodem.ts, machineConfig.ts
+    │   ├── mcp/                 /api/kinetiq/mcp (Kinetiq MCP, MCP.md): endpoint, auth, observer, arm switch,
+    │   │                        sequencer, validation, tools/ (status, cam, jobs, motion)
     │   │   — the CNCjs GRBL backend, rewritten into TypeScript (BACKEND_INTEGRATION.md §7) —
     │   ├── protocol.ts          socket event/command names + payload types, shared with src/lib/cnc
     │   ├── engine/SocketEngine.ts  Socket.IO 4 server: handshake, list/open/close/command/write/writeln (was CNCEngine)
@@ -144,6 +147,9 @@ kinetiq/
 | `ProbeSection` | Probe Z widget (§10.9) | store, `lib/cnc/probe.ts` |
 | `ConsoleWidget` | §10.8 | console-store, client |
 | `MachineControls` | Home, Unlock, Hold/Resume, Reset (D4, §10.6) | store, client |
+| `ClaudeControl` | Kinetiq MCP level and the "Claude can move" arm switch (§10.6, `MCP.md`) | store, client |
+| `ZGuardSection` | Z top, job floor and Z travel in the Work area box (`TRAVEL_LIMITS.md`) | store, client |
+| `server/mcp` | Kinetiq MCP endpoint: tools over the same controller commands; all MCP checks run here, not in the browser | GrblController, `lib/machine/fit.ts`, `lib/cam` |
 | `LevelingPanel`, `SettingsPanel` | Top-bar sheets (§10.9) | store, `lib/leveling`, `lib/fluidnc` |
 
 ---
@@ -408,7 +414,9 @@ Implemented in `src/components/job/` (`JobPanel`, `UploadDialog`, `RecentJobs`);
 
 ### 10.6 Machine controls (top bar, D4)
 
-Order, at the far right of the top bar: **Home · Unlock │ Hold/Resume · Reset** (`src/components/safety/MachineControls.tsx`, gating in `derive.machineControlsView`).
+Order, at the far right of the top bar: **[Claude] · Home · Unlock │ Hold/Resume · Reset** (`src/components/safety/MachineControls.tsx`, gating in `derive.machineControlsView`; the Claude control is `ClaudeControl.tsx`, gating in `derive.claudeView`).
+
+- **Claude** (only when `KINETIQ_MCP` is not off): at `read`/`stage` a muted label ("Claude: read only" / "Claude: load only"); at `motion` the arm switch, ghost "Claude cannot move" or warn-outlined "Claude can move" (`role="switch"`), showing Claude's current activity while a motion tool runs. The backend turns it off on any new alarm (`MCP.md`).
 
 - **Home** (secondary): `$H`. Enabled in Idle or Alarm with the workflow idle. Moves the machine; no confirmation, because homing is a routine start-of-session action.
 - **Unlock** (secondary): `$X`. Enabled only in Alarm with the workflow idle. Hover note: machine position may be unknown.
@@ -479,4 +487,4 @@ Named, saved G-code snippets run with one click (`src/components/macros/MacrosWi
 
 ## 12. Future expansion (designed for, not built)
 
-Excluded from v1, but the architecture adds them without restructuring: WCS screens, light theme. (G-code visualisation, a job library, Z probing, bed leveling, feed/spindle overrides, opt-in keyboard jogging (§10.4) and macros (§10.10) have since been built the same way.) Each would be a new component reading the same store and using an existing backend command (`API_REFERENCE.md` §11). No abstraction is pre-built for them.
+Excluded from v1, but the architecture adds them without restructuring: WCS screens, light theme. (G-code visualisation, a job library, Z probing, bed leveling, feed/spindle overrides, opt-in keyboard jogging (§10.4), macros (§10.10), the Z guard and Kinetiq MCP (`MCP.md`) have since been built the same way.) Each would be a new component reading the same store and using an existing backend command (`API_REFERENCE.md` §11). No abstraction is pre-built for them.

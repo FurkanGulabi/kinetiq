@@ -21,6 +21,7 @@ import { probeSteps } from '../../../lib/cnc/probeSteps';
 import { WCS_P } from '../../../lib/cnc/commands';
 import { MEASURE_FEED_MM_PER_MIN, MEASURE_SEARCH_MM, Z_TOP_MARGIN_MM, type AxisKey } from '../../../lib/machine/travel';
 import type GrblController from '../../controller/GrblController';
+import { MCP_BUSY_TAP } from '../../protocol';
 import { beginBusy, busyLabel, endBusy, expectAlarm, isArmed, setArmed, updateBusy } from '../arm';
 import {
   activeState,
@@ -416,7 +417,7 @@ export function registerMotionTools(server: McpServer): void {
       } else {
         notes.push('no Z travel saved, so the search depth is not capped by a floor: only max_travel limits it');
       }
-      return withBusy('waiting for the probe tap', async () => {
+      return withBusy(MCP_BUSY_TAP, async () => {
         announce(`probe Z: touch the plate against the bit once (continuity check, ${a.tap_timeout_s} s)`);
         const deadline = Date.now() + a.tap_timeout_s * 1000;
         let sawOn = false;

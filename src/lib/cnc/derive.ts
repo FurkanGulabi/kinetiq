@@ -5,6 +5,7 @@
 import { toolpathFor } from '@/lib/gcode/toolpath';
 import { fitKey, NO_FIT, programFit, type FitInput, type ProgramFit } from '@/lib/machine/fit';
 import { AXIS_KEYS, checkFit, LIMIT_EPSILON_MM, type AxisKey, type AxisRange } from '@/lib/machine/travel';
+import { MCP_BUSY_TAP } from './protocol';
 import type { MachineState } from './store';
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -107,7 +108,8 @@ export function busyReason(s: MachineState): string | null {
 export function consoleView(s: MachineState): ControlState {
   if (s.connection.phase !== 'open') return { enabled: false, reason: 'Connect to a controller first' };
   if (s.workflow !== 'idle') return { enabled: false, reason: 'Not available while a job is running or paused' };
-  const busy = busyReason(s);
+  // While Claude's probe_z only waits for the plate tap, no line is in flight: the console may be used.
+  const busy = s.mcp?.busy === MCP_BUSY_TAP ? null : busyReason(s);
   if (busy) return { enabled: false, reason: busy };
   return { enabled: true };
 }

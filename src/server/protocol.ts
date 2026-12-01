@@ -313,6 +313,9 @@ export interface McpState {
   busy: string | null;
 }
 
+/** `McpState.busy` while `probe_z` waits for the person to tap the plate: no line is in flight, so the console stays usable. */
+export const MCP_BUSY_TAP = 'waiting for the probe tap';
+
 // ---------------------------------------------------------------------------------------------
 // Server → client events
 // ---------------------------------------------------------------------------------------------

@@ -1,11 +1,21 @@
 # MCP integration: implementation plan
 
-**Status:** proposal, no code yet. **Date:** 2026-12-01.
+**Status:** implemented (phases 1–4), 2026-12-01. The user documentation is [MCP.md](MCP.md); this document keeps the design and its reasons.
 **Goal:** let Claude Code (or another MCP client) connect to Kinetiq, read the machine state, turn a plain-language request into a job, check that job against the machine's real limits, and run it: load it, home, jog, set work zero, probe Z, start, pause and stop.
 
 Example request:
 
 > "There is a 30 × 40 cm sheet of MDF on the table, from the bottom-right corner to the top-left. Drill 5 mm holes in it, evenly spaced 10 mm apart."
+
+### What changed while implementing
+
+- **The 200 × 200 mm travel is a placeholder.** Every machine is expected to measure its own travel with the existing measurement; Claude says when the travel is not measured and offers `measure_travel`. The example below uses the placeholder only to show the "does not fit" path.
+- **Stop tools need no arm switch** and are available from `KINETIQ_MCP=stage` (`pause_job`, `stop_job`, `jog_cancel`, `feed_hold`, `reset`): stopping must always be possible.
+- **`$H` no longer counts Z as homed** (Z has no switch); `homed.z` means "Z top is set".
+- **`start_job` needs `checklist_confirmed_by_user: true`**, so the model has to ask before it starts a job.
+- **An expected alarm does not disarm**: `measure_travel` trips ALARM:1 on purpose and keeps the switch on for that one alarm. The alarm still clears Z top, so the person sets it again.
+- **Not done, follow-ups:** the Probe Z widget's own probe is not yet capped by the coarse floor and has no continuity check (only MCP `probe_z` has both); the 3D view does not draw the Z limits; the probe-based Z travel measurement (collet nut on the plate) is manual.
+- **Scenario numbering:** `11-macros` already existed, so the MCP scenario is `12-mcp` (one scenario covering staging and motion).
 
 ---
 
@@ -271,7 +281,7 @@ Not offered: raw G-code / MDI (`gcode` command), `macro:run`, settings editing. 
 ### 5.2 Flow
 
 1. **`get_machine_geometry`, `get_machine_status`**: orientation, homed axes, measured travel, Z top, WCO.
-2. **Does the stock fit?** With the default travel (allowed X −198…0, Y 0…198) a 300 × 400 mm sheet **does not fit**. If travel is not measured, Claude offers to measure it: `home`, then `measure_travel x` and `y` (the slow jog to the far switch, then Reset, Unlock, Back off, Home), then `apply_travel`. If the measured area is still smaller, Claude offers to limit the pattern to what is reachable, or to drill in tiles (the same pattern in several jobs, moving the sheet between them).
+2. **Does the stock fit?** With the placeholder travel (allowed X −198…0, Y 0…198) a 300 × 400 mm sheet **does not fit**. If travel is not measured, Claude offers to measure it: `home`, then `measure_travel x` and `y` (the slow jog to the far switch, then Reset, Unlock, Back off, Home), then `apply_travel`. If the measured area is still smaller, Claude offers to limit the pattern to what is reachable, or to drill in tiles (the same pattern in several jobs, moving the sheet between them).
 3. **Claude asks the questions in §5.1** in one message, with the defaults filled in.
 4. **Zero and Z**:
    - Z top not set → Claude asks the person to jog Z up and press **Set Z top** (Claude cannot set it).

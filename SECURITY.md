@@ -17,6 +17,10 @@ Kinetiq moves a machine. Anyone who can reach its web interface can jog the mach
 
 To use Kinetiq from another computer, tunnel to it instead of exposing it, for example `ssh -L 8000:127.0.0.1:8000 user@machine-pc`, and open `http://127.0.0.1:8000` on your side. Stay within sight of the machine while it moves.
 
+## Kinetiq MCP (Claude)
+
+Kinetiq can serve an MCP endpoint so Claude Code can read the machine and, if you allow it, move it ([docs/MCP.md](docs/MCP.md)). It is **off unless `KINETIQ_MCP` is set**. When on, requests must use a loopback host name, must not carry an `Origin` header (so web pages cannot call it), and must present a bearer token; only the token's hash is kept in `~/.kinetiqrc`. Motion also needs the "Claude can move" switch in the UI, which turns itself off on any alarm and when no Kinetiq UI is open. Treat the token like a password and rotate it with `npm run mcp:token` if it leaks.
+
 ## G-code files and macros
 
 G-code lines may contain bracketed expressions (`[posx + 10]`) and `%var=` assignments, inherited from CNCjs. They are evaluated in a restricted sandbox on the computer that runs Kinetiq. The sandbox was hardened against known escapes ([docs/BACKEND_INTEGRATION.md](docs/BACKEND_INTEGRATION.md) §7.3), but a G-code file is still a program for your machine: only run files you made or checked.

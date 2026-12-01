@@ -5,7 +5,7 @@
  * State comes from workflow:state + sender:status; gating and timing live in derive.jobView().
  * Floating widget; collapsed, the header keeps the status badge, progress and file name.
  */
-import { AlertTriangle, FileCode2, FolderOpen, Info, Loader2, Pause, Play, Square, X } from 'lucide-react';
+import { AlertTriangle, Bot, FileCode2, FolderOpen, Info, Loader2, Pause, Play, Square, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { clearStopFailure, sendCommand, stopJob } from '@/lib/cnc/client';
 import { jobStatus, jobView, levelingDrift, programFitView, runErrors, type JobStatus } from '@/lib/cnc/derive';
@@ -234,6 +234,12 @@ export function JobPanel() {
               <div className="text-[11px] text-ink-3 tabular-nums">
                 {view.program.lines.toLocaleString()} lines
                 {record ? ` · ${formatBytes(record.size)}` : ''}
+                {view.program.source === 'mcp' ? (
+                  <span className="text-ink-2" title="Generated and loaded by Claude through Kinetiq MCP. Check it in the 3D view before starting.">
+                    {' · '}
+                    <Bot size={11} className="inline align-[-1px]" aria-hidden /> Loaded by Claude
+                  </span>
+                ) : null}
                 {leveled ? (
                   <span className={leveledDrift ? 'text-warn' : 'text-accent'} title={leveledDrift ?? `Height-map leveled from ${leveled.sourceName}`}>
                     {' · '}

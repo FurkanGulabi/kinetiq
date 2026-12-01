@@ -178,7 +178,7 @@ export function jobSummary() {
   return {
     loaded: true,
     name: p.name,
-    source: (p.context?.source as string | undefined) ?? 'ui',
+    source: p.context?.kinetiqSource === 'mcp' ? 'claude (mcp)' : 'ui',
     lines: s?.total ?? null,
     sent: s?.sent ?? null,
     received: s?.received ?? null,

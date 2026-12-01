@@ -250,7 +250,7 @@ export async function startClient(): Promise<void> {
   on('sender:status', (sender) => setState((s) => ({ ...s, sender })));
   on('feeder:status', (feeder) => setState((s) => ({ ...s, feeder })));
   on('gcode:load', (name, gcode, context) => {
-    const ctx = context as { kinetiqJobId?: unknown; kinetiqLeveling?: ProgramLeveling } | null;
+    const ctx = context as { kinetiqJobId?: unknown; kinetiqLeveling?: ProgramLeveling; kinetiqSource?: unknown } | null;
     const jobId = ctx?.kinetiqJobId;
     const lv = ctx?.kinetiqLeveling;
     const leveling =
@@ -259,7 +259,13 @@ export async function startClient(): Promise<void> {
         : null;
     setState((s) => ({
       ...s,
-      program: { name, gcode: typeof gcode === 'string' ? gcode : '', jobId: typeof jobId === 'string' ? jobId : null, leveling },
+      program: {
+        name,
+        gcode: typeof gcode === 'string' ? gcode : '',
+        jobId: typeof jobId === 'string' ? jobId : null,
+        leveling,
+        source: ctx?.kinetiqSource === 'mcp' ? 'mcp' : null,
+      },
     }));
   });
   on('gcode:unload', () => setState((s) => ({ ...s, program: null })));

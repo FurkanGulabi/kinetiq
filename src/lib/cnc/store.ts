@@ -100,6 +100,8 @@ export interface LoadedProgram {
   jobId: string | null;
   /** Set when this program is a height-map leveled version (Kinetiq bed leveling). */
   leveling: ProgramLeveling | null;
+  /** Who loaded it: 'mcp' when Claude did (Kinetiq MCP `stage_job`), else null (this UI or another browser). */
+  source: 'mcp' | null;
 }
 
 export type StopSequence =

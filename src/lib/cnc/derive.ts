@@ -320,7 +320,7 @@ export interface JobView {
   reason: string | null;
   stopping: boolean;
   stopFailure: string | null;
-  program: { name: string; lines: number; jobId: string | null } | null;
+  program: { name: string; lines: number; jobId: string | null; source: 'mcp' | null } | null;
   /** Acknowledged lines over total (total includes the backend's %wait line). */
   progress: { received: number; sent: number; total: number; percent: number } | null;
   startTime: number | null;
@@ -379,6 +379,7 @@ export function jobView(s: MachineState, now: number): JobView {
         // The backend appends one "%wait" line; show the file's own line count.
         lines: Math.max(0, (sender?.total ?? 0) - 1),
         jobId: s.program.jobId,
+        source: s.program.source,
       }
     : null;
 

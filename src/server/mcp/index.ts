@@ -22,6 +22,8 @@ import type { ImmutableStore } from '../store';
 import { checkMcpRequest } from './auth';
 import { levelAllows, MAX_MCP_BODY_BYTES, MCP_LEVEL, MCP_PATH } from './config';
 import { observer } from './observer';
+import { registerCamTools } from './tools/cam';
+import { registerJobTools } from './tools/jobs';
 import { registerStatusTools } from './tools/status';
 
 export { MCP_PATH };
@@ -48,6 +50,10 @@ function buildServer(): McpServer {
   const server = new McpServer({ name: 'kinetiq', version: '0.1.0' }, { instructions: SERVER_INSTRUCTIONS });
   if (levelAllows('read')) {
     registerStatusTools(server);
+    registerCamTools(server);
+  }
+  if (levelAllows('stage')) {
+    registerJobTools(server);
   }
   return server;
 }

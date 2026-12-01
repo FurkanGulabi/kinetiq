@@ -17,6 +17,7 @@ import logger from '../logger';
 import { macroLines, validateMacroInput } from '../../lib/macros/macro';
 import { isExchangeBusy } from '../fluidnc/exchange';
 import { findMacro } from '../macros';
+import { setArmed } from '../mcp/arm';
 import { WORKFLOW_STATE_IDLE } from '../streaming/Workflow';
 import type { ControllerCommandName, ControllerCommands, WriteContext } from '../protocol';
 import type GrblController from './GrblController';
@@ -178,6 +179,10 @@ export const createCommandTable = (controller: GrblController): CommandTable => 
   },
   'z:clearStock': () => {
     controller.travel.clearStock();
+  },
+  // Kinetiq MCP: the UI's "Claude can move the machine" switch (src/server/mcp/arm.ts)
+  'mcp:arm': (armed) => {
+    setArmed(armed === true, armed === true ? 'turned on in the UI' : 'turned off in the UI');
   },
   // Kinetiq: run a saved macro by id (src/server/macros.ts). Content never comes from the socket.
   'macro:run': (id, context) => {

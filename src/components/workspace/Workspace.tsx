@@ -22,6 +22,7 @@ import { connectionErrorMessage, machineStateView } from '@/lib/cnc/derive';
 import { useMachine } from '@/lib/cnc/store';
 import { ConnectionBar } from '@/components/connection/ConnectionBar';
 import { MachineControls } from '@/components/safety/MachineControls';
+import { ClaudeControl } from '@/components/safety/ClaudeControl';
 import { SettingsPanel } from '@/components/settings/SettingsPanel';
 import { LevelingPanel } from '@/components/leveling/LevelingPanel';
 import { PositionPanel } from '@/components/position/PositionPanel';
@@ -102,6 +103,7 @@ export function Workspace() {
         >
           <LayoutTemplate size={15} aria-hidden />
         </Button>
+        <ClaudeControl />
         <MachineControls />
       </header>
 

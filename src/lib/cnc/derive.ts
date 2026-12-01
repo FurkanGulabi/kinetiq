@@ -92,6 +92,7 @@ export interface ControlState {
  * While one runs, other line commands are blocked so they cannot interleave with it.
  */
 export function busyReason(s: MachineState): string | null {
+  if (s.mcp?.busy) return `Claude is ${s.mcp.busy}`;
   if (s.configBusy) return 'Settings operation in progress';
   if (s.probe.phase === 'running') return 'Probing in progress';
   if (s.leveling.phase === 'running') return 'Height-map probing in progress';
@@ -811,4 +812,35 @@ export function macroView(s: MachineState): MacroView {
   if (feeder?.phase === 'held') return { run: off('Earlier commands are held (M0/M1/M6): Reset clears them'), feeder };
   if (feeder) return { run: off('Earlier commands are still being sent'), feeder };
   return { run: { enabled: true }, feeder };
+}
+
+export interface ClaudeView {
+  /** Show the Claude control in the top bar (KINETIQ_MCP is not off and the port is open). */
+  visible: boolean;
+  /** KINETIQ_MCP=motion: the arm switch is offered. */
+  canArm: boolean;
+  armed: boolean;
+  /** What Claude is doing now, or null. */
+  busy: string | null;
+  label: string;
+  title: string;
+}
+
+/**
+ * The top-bar Claude control (Kinetiq MCP, docs/MCP.md). The arm switch lets Claude move the machine;
+ * the backend turns it off on any new alarm and when the port closes, and refuses motion while no
+ * UI is open.
+ */
+export function claudeView(s: MachineState): ClaudeView {
+  const mcp = s.mcp;
+  const hidden: ClaudeView = { visible: false, canArm: false, armed: false, busy: null, label: '', title: '' };
+  if (!mcp || mcp.level === 'off' || s.connection.phase !== 'open') return hidden;
+  const canArm = mcp.level === 'motion';
+  const label = mcp.busy ? `Claude: ${mcp.busy}` : mcp.armed ? 'Claude can move' : canArm ? 'Claude cannot move' : mcp.level === 'stage' ? 'Claude: load only' : 'Claude: read only';
+  const title = canArm
+    ? mcp.armed
+      ? 'Claude may move this machine (Kinetiq MCP). Click to take that away. Hold and Reset always work.'
+      : 'Click to let Claude move this machine (Kinetiq MCP). It turns off by itself on any alarm.'
+    : `Kinetiq MCP is at "${mcp.level}": Claude can ${mcp.level === 'stage' ? 'read the machine and load jobs' : 'read the machine'}, not move it.`;
+  return { visible: true, canArm, armed: mcp.armed, busy: mcp.busy, label, title };
 }

@@ -42,6 +42,7 @@ Options (`npm run fake-controller -- --help`):
 | Realtime | `!` hold, `~` resume, `Ctrl-X` reset (clears the queue and prints the banner), feed/rapid/spindle overrides |
 | Homing, alarm | `$H` (about 1 s, ends at machine 0,0,0), `$X` unlock; motion in Alarm → `error:9` |
 | Probing | `G38.2` / `G38.3` against the surface above; `[PRB:…:1]` on contact, `ALARM:5` on a miss with G38.2 |
+| Probe input | `$FAKE/TAP` (fake only) makes the status report show `Pn:P` for 0.6 s, as when a person taps the plate against the bit (the continuity check of Kinetiq MCP `probe_z`); type it in the console to try it |
 | Config file | `$Config/Filename`, `$LocalFS/List` / `Show` / `Delete` / `Rename`, `$CD`, `$SS`, `$Xmodem/Receive` (XModem-1K, CRC16). Files are kept in memory; Reset or `$Bye` loads the saved `config.yaml` as the running config |
 
 Like real FluidNC over USB, it does not print a banner when the port is opened, only after a reset.
@@ -49,5 +50,5 @@ Like real FluidNC over USB, it does not print a banner when the port is opened, 
 ## Limits
 
 - Arcs are drawn by Kinetiq from the program, but the fake moves in straight lines between arc end points.
-- No acceleration, no soft limits, no limit switches, no spindle feedback; no `Pn:` pin report (the probe always reads open), and no `Bf:` (the Sender keeps its conservative 120-byte buffer, as with real FluidNC, see BACKEND_INTEGRATION F7).
+- No acceleration, no soft limits, no limit switches, no spindle feedback; no `Pn:` pin report except after `$FAKE/TAP` (the probe otherwise reads open), and no `Bf:` (the Sender keeps its conservative 120-byte buffer, as with real FluidNC, see BACKEND_INTEGRATION F7).
 - One client at a time; quitting the fake removes the port symlink.

@@ -10,7 +10,9 @@
  * SERVER-ONLY. See docs/MCP.md.
  */
 
-export type McpLevel = 'off' | 'read' | 'stage' | 'motion';
+import type { McpLevel } from '../protocol';
+
+export type { McpLevel };
 
 const LEVELS: readonly McpLevel[] = ['off', 'read', 'stage', 'motion'];
 

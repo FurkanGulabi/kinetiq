@@ -247,6 +247,7 @@ export async function startClient(): Promise<void> {
 
   on('workflow:state', (workflow) => setState((s) => ({ ...s, workflow })));
   on('machine:limits', (limits) => setState((s) => ({ ...s, limits })));
+  on('mcp:state', (mcp) => setState((s) => ({ ...s, mcp })));
   on('sender:status', (sender) => setState((s) => ({ ...s, sender })));
   on('feeder:status', (feeder) => setState((s) => ({ ...s, feeder })));
   on('gcode:load', (name, gcode, context) => {
@@ -384,6 +385,15 @@ export function sendZCommand(cmd: 'z:setTop' | 'z:clearTop' | 'z:clearStock' | '
   if (cmd === 'z:setTravel') socket.emit('command', port, cmd, arg as number | null);
   else if (cmd === 'z:setStock') socket.emit('command', port, cmd, arg as StockInput);
   else socket.emit('command', port, cmd);
+}
+
+/** Kinetiq MCP arm switch: whether Claude may move the machine (the backend refuses unless KINETIQ_MCP=motion). */
+export function setClaudeArmed(armed: boolean): void {
+  const { port, phase } = getState().connection;
+  if (!socket || !port || phase !== 'open') {
+    return;
+  }
+  socket.emit('command', port, 'mcp:arm', armed);
 }
 
 export function sendCommand(cmd: MachineCommand): void {

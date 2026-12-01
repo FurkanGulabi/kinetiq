@@ -2,7 +2,8 @@
 
 /**
  * Z probe with a touch plate: find the stock surface and set work Z0 there.
- * The step-by-step sending and stop rules live in lineSequence.ts.
+ * The step-by-step sending and stop rules live in lineSequence.ts; the line list in probeSteps.ts
+ * (shared with Kinetiq MCP `probe_z`).
  *
  *   1. G21 G91                     millimetres, relative moves
  *   2. G38.2 Z-<maxTravel> F<fast> probe down until the plate is touched (must report contact)
@@ -19,8 +20,8 @@
  * move (for example "homing required") would still run the G10 and set Z0 at the wrong height.
  */
 import { sendCommand, sendGcode } from './client';
-import { WCS_P } from './commands';
-import { moveTimeout, restoreModalLine, SequenceError, sendStep, type SequenceStep } from './lineSequence';
+import { SequenceError, sendStep } from './lineSequence';
+import { probeSteps } from './probeSteps';
 import { getState, setState } from './store';
 
 export interface ProbeSettings {
@@ -95,21 +96,6 @@ export function probeTouching(pinState: string | undefined): boolean {
   return !!pinState && pinState.includes('P');
 }
 
-const n = (v: number) => Number(v.toFixed(3)).toString();
-
-function buildSteps(s: ProbeSettings, wcs: string, distance: string, units: string): SequenceStep[] {
-  return [
-    { line: 'G21 G91', label: 'Preparing', timeoutMs: 5000 },
-    { line: `G38.2 Z-${n(s.maxTravel)} F${n(s.fastFeed)}`, label: 'Probing down (fast)', probe: true, timeoutMs: moveTimeout(s.maxTravel, s.fastFeed) },
-    { line: `G0 Z${n(s.backoff)}`, label: 'Backing off', timeoutMs: 10000 },
-    { line: `G38.2 Z-${n(s.backoff + 1)} F${n(s.slowFeed)}`, label: 'Probing again (slow)', probe: true, timeoutMs: moveTimeout(s.backoff + 1, s.slowFeed) },
-    { line: 'G90', label: 'Setting work Z', timeoutMs: 5000 },
-    { line: `G10 L20 P${WCS_P[wcs] ?? 1} Z${n(s.thickness ?? 0)}`, label: 'Setting work Z', timeoutMs: 5000 },
-    { line: `G91 G0 Z${n(s.retract)}`, label: 'Lifting', timeoutMs: 10000 },
-    { line: restoreModalLine(distance, units), label: 'Finishing', timeoutMs: 5000 },
-  ];
-}
-
 let cancelRequested = false;
 
 /** Runs the probe sequence. Callers check derive.probeView() first. */
@@ -117,7 +103,7 @@ export async function runProbe(settings: ProbeSettings): Promise<void> {
   const s0 = getState();
   if (s0.probe.phase === 'running' || probeSettingsError(settings)) return;
   const modal = s0.controller.state?.parserstate?.modal;
-  const steps = buildSteps(settings, modal?.wcs || 'G54', modal?.distance || 'G90', modal?.units || 'G21');
+  const steps = probeSteps(settings, modal?.wcs || 'G54', modal?.distance || 'G90', modal?.units || 'G21');
   cancelRequested = false;
 
   let contactZ: number | null = null;

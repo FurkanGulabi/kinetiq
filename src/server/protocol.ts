@@ -298,6 +298,22 @@ export type SerialPortWriteContext = WriteContext & {
 };
 
 // ---------------------------------------------------------------------------------------------
+// Kinetiq MCP (src/server/mcp)
+// ---------------------------------------------------------------------------------------------
+
+/** `KINETIQ_MCP`: off (default), read, stage, motion. See docs/MCP.md. */
+export type McpLevel = 'off' | 'read' | 'stage' | 'motion';
+
+/** `mcp:state`: what Claude may do through Kinetiq MCP, and what it is doing. */
+export interface McpState {
+  level: McpLevel;
+  /** Claude may move the machine: the UI's arm switch (motion level only). Off at start, on port close and on any new alarm. */
+  armed: boolean;
+  /** What a Claude motion tool is doing right now (e.g. "jogging Z"); null when none runs. */
+  busy: string | null;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Server → client events
 // ---------------------------------------------------------------------------------------------
 
@@ -335,6 +351,8 @@ export interface ServerEvents {
   'workflow:state': (state: WorkflowState) => void;
   /** Kinetiq travel limits: the envelope and which axes are homed. On attach and when it changes. */
   'machine:limits': (limits: MachineLimits) => void;
+  /** Kinetiq MCP: access level, arm switch, current Claude activity. On attach and when it changes. */
+  'mcp:state': (state: McpState) => void;
   /**
    * A program was loaded, or a socket attached while one is loaded. `gcode` is the stored text,
    * i.e. the caller's G-code plus "\n%wait ; Wait for the planner to empty". `context` is the
@@ -369,6 +387,7 @@ export const SERVER_EVENTS = [
   'sender:status',
   'workflow:state',
   'machine:limits',
+  'mcp:state',
   'gcode:load',
   'gcode:unload',
   'task:start',
@@ -443,6 +462,8 @@ export interface ControllerCommands {
   'z:setStock': [stock: StockInput];
   /** Kinetiq Z guard: forget the job floor. */
   'z:clearStock': [];
+  /** Kinetiq MCP: the arm switch. true lets Claude move the machine (KINETIQ_MCP=motion only). */
+  'mcp:arm': [armed: boolean];
   /**
    * Kinetiq: run a saved macro (src/server/macros.ts) by id. The backend reads its content and
    * queues the lines on the Feeder exactly like `gcode` (feeder filter, TravelGuard). Refused, with
@@ -481,6 +502,7 @@ export const CONTROLLER_COMMANDS = [
   'z:setTravel',
   'z:setStock',
   'z:clearStock',
+  'mcp:arm',
   'macro:run',
 ] as const satisfies readonly ControllerCommandName[];
 

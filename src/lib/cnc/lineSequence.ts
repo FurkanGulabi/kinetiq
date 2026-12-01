@@ -9,15 +9,10 @@
  * be unsafe: the Feeder keeps sending after an `error:`, so a refused move would not stop the rest.
  */
 import { onSerialLine, sendGcode } from './client';
+import { moveTimeout, restoreModalLine, type SequenceStep } from './probeSteps';
 import { getState } from './store';
 
-export interface SequenceStep {
-  line: string;
-  label: string;
-  /** G38.x: a `[PRB:…:1]` report must arrive before the `ok`. */
-  probe?: boolean;
-  timeoutMs: number;
-}
+export type { SequenceStep };
 
 export interface StepResult {
   /** Contact point from `[PRB:x,y,z:1]`, machine coordinates (mm), when the step probed. */
@@ -90,12 +85,4 @@ export function sendStep(step: SequenceStep, isCancelled: () => boolean): Promis
   });
 }
 
-/** Time allowance for a feed move of `mm` at `feed` mm/min: 1.5× the nominal time plus 5 s. */
-export function moveTimeout(mm: number, feed: number): number {
-  return Math.ceil((Math.abs(mm) / feed) * 60000 * 1.5) + 5000;
-}
-
-/** G90/G91 + G20/G21 line that restores the modal state captured before a sequence. */
-export function restoreModalLine(distance: string | undefined, units: string | undefined): string {
-  return `${distance === 'G91' ? 'G91' : 'G90'}${units === 'G20' ? ' G20' : ' G21'}`;
-}
+export { moveTimeout, restoreModalLine };

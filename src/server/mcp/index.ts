@@ -19,11 +19,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import logger from '../logger';
 import type { ImmutableStore } from '../store';
+import { wireArm } from './arm';
 import { checkMcpRequest } from './auth';
 import { levelAllows, MAX_MCP_BODY_BYTES, MCP_LEVEL, MCP_PATH } from './config';
 import { observer } from './observer';
 import { registerCamTools } from './tools/cam';
 import { registerJobTools } from './tools/jobs';
+import { registerMotionTools, registerStopTools } from './tools/motion';
 import { registerStatusTools } from './tools/status';
 
 export { MCP_PATH };
@@ -43,6 +45,7 @@ export function startMcp(store: ImmutableStore): void {
   if (started || MCP_LEVEL === 'off') return;
   started = true;
   observer.start(store);
+  wireArm();
   log.info(`MCP endpoint enabled at ${MCP_PATH} (level: ${MCP_LEVEL})`);
 }
 
@@ -54,6 +57,10 @@ function buildServer(): McpServer {
   }
   if (levelAllows('stage')) {
     registerJobTools(server);
+    registerStopTools(server);
+  }
+  if (levelAllows('motion')) {
+    registerMotionTools(server);
   }
   return server;
 }

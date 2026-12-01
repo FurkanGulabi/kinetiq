@@ -6,6 +6,7 @@
  *    ├── /api/kinetiq/jobs/*     → job library (uploaded G-code + recent runs)
  *    ├── /api/kinetiq/machine-config → FluidNC config read (settings editor)
  *    ├── /api/kinetiq/macros/*   → saved macros (list, create, update, delete)
+ *    ├── /api/kinetiq/mcp        → Kinetiq MCP endpoint (off unless KINETIQ_MCP is set, docs/MCP.md)
  *    ├── /socket.io/*            → SocketEngine (src/server/engine, Socket.IO 4)
  *    └── everything else         → Next.js
  *
@@ -33,9 +34,11 @@ async function main() {
   const { handleJobs, JOBS_PATH } = await import('./src/server/jobs');
   const { handleMachineConfig, MACHINE_CONFIG_PATH } = await import('./src/server/fluidnc/machineConfig');
   const { handleMacros, MACROS_PATH } = await import('./src/server/macros');
+  const { handleMcp, startMcp, MCP_PATH } = await import('./src/server/mcp');
 
   const { settings, engine, store } = await loadBackend();
   log(`CNC backend loaded (config: ${settings.rcfile})`);
+  startMcp(store);
 
   let handle: ((req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>) | null = null;
 
@@ -56,6 +59,10 @@ async function main() {
     }
     if (url.pathname === MACROS_PATH || url.pathname?.startsWith(`${MACROS_PATH}/`)) {
       void handleMacros(req, res, settings);
+      return;
+    }
+    if (url.pathname === MCP_PATH) {
+      void handleMcp(req, res);
       return;
     }
     // Socket.IO requests never reach this handler: Engine.IO (attached by SocketEngine) wraps the

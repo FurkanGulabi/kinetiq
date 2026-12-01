@@ -504,6 +504,7 @@ export function registerMotionTools(server: McpServer): void {
       if (a.off) {
         const c = requireController();
         if (c.workflow?.state !== 'idle') throw new McpError('A job is running: the program controls the spindle');
+        if (activeState() === 'Alarm') throw new McpError('The machine is in Alarm, where lines are dropped; an alarm already stops the spindle (reset if in doubt)');
         announce('spindle off (M5)');
         await sendStep('M5', { timeoutMs: 15000, label: 'Spindle off' });
         return json({ spindle: 'off' });
@@ -600,28 +601,32 @@ export function registerMotionTools(server: McpServer): void {
       return withBusy(`measuring ${axis.toUpperCase()} travel`, async () => {
         const timeout = moveTimeout(MEASURE_SEARCH_MM, MEASURE_FEED_MM_PER_MIN);
         expectAlarm(timeout);
-        announce(`measuring ${axis.toUpperCase()} travel: slow move to the far switch, ALARM:1 expected`);
-        c.command('travel:measure', axis);
-        const deadline = Date.now() + timeout;
-        await sleep(300);
-        for (;;) {
-          const m = observer.limits?.measure;
-          if (!m) throw new SequenceError('The measurement did not start (see get_console)');
-          if (m.phase === 'done' || m.phase === 'failed') {
-            expectAlarm(0);
-            return json({
-              measure: m,
-              travel_in_use: observer.limits?.travel ?? null,
-              next: m.phase === 'done'
-                ? 'apply_travel to use it (or dismiss_travel). Then reset, unlock, backoff_travel and home. Ask the person to set Z top again.'
-                : 'dismiss_travel. If the machine is in Alarm: reset, unlock, backoff_travel (if offered) and home.',
-            });
+        try {
+          announce(`measuring ${axis.toUpperCase()} travel: slow move to the far switch, ALARM:1 expected`);
+          c.command('travel:measure', axis);
+          const deadline = Date.now() + timeout;
+          await sleep(300);
+          for (;;) {
+            const m = observer.limits?.measure;
+            if (!m) throw new SequenceError('The measurement did not start (see get_console)');
+            if (m.phase === 'done' || m.phase === 'failed') {
+              return json({
+                measure: m,
+                travel_in_use: observer.limits?.travel ?? null,
+                next: m.phase === 'done'
+                  ? 'apply_travel to use it (or dismiss_travel). Then reset, unlock, backoff_travel and home. Ask the person to set Z top again.'
+                  : 'dismiss_travel. If the machine is in Alarm: reset, unlock, backoff_travel (if offered) and home.',
+              });
+            }
+            if (Date.now() > deadline) {
+              await haltMotion();
+              throw new SequenceError('The measurement did not finish in time; the machine was stopped');
+            }
+            await sleep(200);
           }
-          if (Date.now() > deadline) {
-            await haltMotion();
-            throw new SequenceError('The measurement did not finish in time; the machine was stopped');
-          }
-          await sleep(200);
+        } finally {
+          // Give the alarm report a moment to arrive, then any further alarm disarms again.
+          setTimeout(() => expectAlarm(0), 1500);
         }
       });
     }),

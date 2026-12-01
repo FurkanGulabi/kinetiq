@@ -56,7 +56,8 @@ export function registerJobTools(server: McpServer): void {
       if (!v.ok) {
         return json({ staged: false, blocks: v.blocks, warnings: v.warnings, fit: v.fit });
       }
-      const base = sanitizeName(`Claude - ${a.name ?? program.name ?? 'job'}`) || 'Claude - job';
+      // Slashes in the name would make sanitizeName's basename drop the prefix: replace them first.
+      const base = `Claude - ${sanitizeName((a.name ?? program.name ?? 'job').replace(/[\\/]/g, '-')) || 'job'}`;
       const name = /\.(nc|gcode|gc|ngc|tap|cnc|txt)$/i.test(base) ? base : `${base}.nc`;
       const record = await saveJob(name, Buffer.from(program.gcode, 'utf8'));
       if (observer.program && a.replace) c.command('gcode:unload');

@@ -835,7 +835,7 @@ export interface ClaudeView {
  * the backend turns it off on any new alarm and when the port closes, and refuses motion while no
  * UI is open.
  */
-export function claudeView(s: MachineState): ClaudeView {
+export function claudeView(s: Pick<MachineState, 'mcp'> & { connection: Pick<MachineState['connection'], 'phase'> }): ClaudeView {
   const mcp = s.mcp;
   const hidden: ClaudeView = { visible: false, canArm: false, armed: false, busy: null, label: '', title: '' };
   if (!mcp || mcp.level === 'off' || s.connection.phase !== 'open') return hidden;

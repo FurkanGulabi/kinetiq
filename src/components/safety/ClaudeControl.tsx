@@ -12,8 +12,10 @@ import { useMachine } from '@/lib/cnc/store';
 import { Button } from '@/components/ui/Button';
 
 export function ClaudeControl() {
-  const machine = useMachine((s) => s);
-  const view = claudeView(machine);
+  // Only what the control shows: subscribing to the whole store would re-render on every status report.
+  const mcp = useMachine((s) => s.mcp);
+  const phase = useMachine((s) => s.connection.phase);
+  const view = claudeView({ mcp, connection: { phase } });
   if (!view.visible) return null;
 
   if (!view.canArm) {

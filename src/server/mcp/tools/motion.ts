@@ -8,8 +8,10 @@
  *   - no other Claude motion tool is running.
  * Then its own rules (Idle, homed, Z guard, …), and it writes a console line before the first byte.
  *
- * Tools that only stop motion (pause_job, stop_job, jog_cancel, feed_hold, reset, spindle off) are
- * registered from KINETIQ_MCP=stage and need no arm switch: stopping must always be possible.
+ * Tools that only stop motion (pause_job, stop_job, jog_cancel, feed_hold, reset) are registered
+ * from KINETIQ_MCP=stage and need no arm switch: stopping must always be possible. Spindle off
+ * (`spindle` with off: true) also needs no arm switch, but is registered at motion only: below it,
+ * Claude cannot switch the spindle on.
  *
  * Z has no switch (docs/TRAVEL_LIMITS.md, "Z guard"): Claude may not move Z without Z top, may not
  * move Z down without the job floor, and moves X/Y only with Z at a safe height.
@@ -502,7 +504,7 @@ export function registerMotionTools(server: McpServer): void {
     'spindle',
     {
       title: 'Spindle on/off',
-      description: `Switches the spindle: on with rpm (M3 S…, at most $30) or off (M5). On needs the job floor and the bit at least 1 mm above the stock top. Off is always allowed.`,
+      description: `Switches the spindle: on with rpm (M3 S…, at most $30) or off (M5). On needs the job floor and the bit at least 1 mm above the stock top. Off needs no arm switch.`,
       inputSchema: {
         rpm: z.number().positive().optional(),
         off: z.boolean().optional(),

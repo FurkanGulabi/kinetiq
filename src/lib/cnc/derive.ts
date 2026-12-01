@@ -661,10 +661,12 @@ export function travelView(s: MachineState): { active: boolean; axes: Record<'X'
     const range = envelope?.[a] ?? null;
     const homed = s.limits?.homed[a] ?? false;
     const known = range !== null && homed && Number.isFinite(pos[a]);
+    // Z below Z top without a job floor is open for the person (Z guard): no distance to show.
+    const openFloor = a === 'z' && !s.limits?.z?.stock;
     return {
       range,
       homed,
-      roomNeg: known ? Math.max(0, pos[a] - range.min) / scale : null,
+      roomNeg: known && !openFloor ? Math.max(0, pos[a] - range.min) / scale : null,
       roomPos: known ? Math.max(0, range.max - pos[a]) / scale : null,
     };
   };
